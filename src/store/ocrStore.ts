@@ -1,13 +1,24 @@
 import { create } from "zustand";
 import type { OCRResult } from "../types/ocr";
+import type { STCKRecord } from "../types/parser";
 
 interface OCRStore {
   result: OCRResult | null;
   processedNumbers: number[];
   setResult: (result: OCRResult) => void;
   markProcessedNumbers: (numbers: Iterable<number>) => void;
-  resetProcessedNumbers: () => void;
+  completeReview: (records: readonly STCKRecord[]) => void;
+  startBatchSession: () => void;
   clear: () => void;
+}
+
+function mergeProcessedNumbers(
+  current: readonly number[],
+  incoming: Iterable<number>,
+): number[] {
+  return [...new Set([...current, ...incoming])].sort(
+    (a, b) => a - b,
+  );
 }
 
 export const useOCRStore = create<OCRStore>((set) => ({
@@ -18,16 +29,26 @@ export const useOCRStore = create<OCRStore>((set) => ({
 
   markProcessedNumbers: (numbers) =>
     set((state) => ({
-      processedNumbers: [
-        ...new Set([
-          ...state.processedNumbers,
-          ...numbers,
-        ]),
-      ].sort((a, b) => a - b),
+      processedNumbers: mergeProcessedNumbers(
+        state.processedNumbers,
+        numbers,
+      ),
     })),
 
-  resetProcessedNumbers: () =>
-    set({ processedNumbers: [] }),
+  completeReview: (records) =>
+    set((state) => ({
+      processedNumbers: mergeProcessedNumbers(
+        state.processedNumbers,
+        records
+          .filter((record) => record.status !== "duplicate")
+          .map((record) => record.nomor),
+      ),
+    })),
+
+  startBatchSession: () =>
+    set({
+      processedNumbers: [],
+    }),
 
   clear: () => set({ result: null }),
 }));

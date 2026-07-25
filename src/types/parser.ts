@@ -22,6 +22,13 @@ export type VehicleDetection = {
   confidence: number;
 };
 
+export type STCKParserWarning = {
+  code: "DUPLICATE_RECORD_NUMBER";
+  nomor: number;
+  occurrences: number;
+  message: string;
+};
+
 export type STCKCounter = {
   C1: number;
   DP: number;
@@ -39,5 +46,6 @@ export type ParserResult = STCKCounter & {
   unknownRecords: STCKRecord[];
   newlyProcessedNumbers: number[];
   processedNumbers: number[];
+  warnings: STCKParserWarning[];
   confidence: number;
 };

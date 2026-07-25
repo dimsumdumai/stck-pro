@@ -20,8 +20,8 @@ const TARIF = {
 export default function OCRReview() {
   const result = useOCRStore((state) => state.result);
   const clearOCR = useOCRStore((state) => state.clear);
-  const markProcessedNumbers = useOCRStore(
-    (state) => state.markProcessedNumbers
+  const completeReview = useOCRStore(
+    (state) => state.completeReview
   );
 
   const addHistory = useHistoryStore(
@@ -92,11 +92,7 @@ export default function OCRReview() {
 
     // Unknown records become processed only after the operator has reviewed
     // and saved the manually adjustable counters on this page.
-    markProcessedNumbers(
-      result.records
-        .filter((record) => record.status !== "duplicate")
-        .map((record) => record.nomor)
-    );
+    completeReview(result.records);
 
     addHistory({
       id: crypto.randomUUID(),
@@ -315,6 +311,23 @@ export default function OCRReview() {
                   </span>
                 </div>
               </div>
+
+              {result.warnings.length > 0 && (
+                <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800">
+                  <p className="font-semibold">
+                    Warning Parser
+                  </p>
+                  <ul className="mt-2 list-disc space-y-1 pl-5">
+                    {result.warnings.map((warning) => (
+                      <li
+                        key={`${warning.code}-${warning.nomor}`}
+                      >
+                        {warning.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <div className="max-h-[360px] overflow-auto rounded-xl border">
                 <table className="w-full text-left text-sm">

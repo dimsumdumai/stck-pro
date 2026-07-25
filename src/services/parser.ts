@@ -2,6 +2,7 @@ import type {
   ParserResult,
   STCKCategory,
   STCKCounter,
+  STCKParserWarning,
   STCKRecord,
   VehicleDetection,
 } from "../types/parser";
@@ -32,6 +33,10 @@ const OCR_ALIASES: OCRAlias[] = [
 
 const RECORD_NUMBER_PATTERN =
   /^\s*(\d+)(?=\s|[.|]|$)\s*(?:[.|]\s*)?/;
+
+// A gap of up to three keeps the sequence usable when OCR misses one or two
+// rows, while rejecting common numeric header/footer outliers.
+const MAX_REASONABLE_SEQUENCE_GAP = 3;
 
 const VEHICLE_KEYWORDS = (
   Object.entries(vehicleDictionary) as [
@@ -115,7 +120,9 @@ export function extractRecordNumber(
 
   const nomor = Number(match[1]);
 
-  return Number.isSafeInteger(nomor) ? nomor : undefined;
+  return Number.isSafeInteger(nomor) && nomor > 0
+    ? nomor
+    : undefined;
 }
 
 function stripRecordNumber(line: string): string {
@@ -150,21 +157,25 @@ function createRecord(
   };
 }
 
-/**
- * Builds records from sequence numbers rather than OCR line breaks. Lines
- * before the first sequence number are treated as page/header noise.
- */
-export function buildRecords(text: string): STCKRecord[] {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const records: STCKRecord[] = [];
+type RecordCandidate = {
+  nomor: number;
+  rawLines: string[];
+};
 
-  let currentNumber: number | undefined;
-  let currentLines: string[] = [];
+type RecordBuildResult = {
+  records: STCKRecord[];
+  warnings: STCKParserWarning[];
+};
+
+function collectRecordCandidates(text: string): RecordCandidate[] {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const candidates: RecordCandidate[] = [];
+  let current: RecordCandidate | undefined;
 
   const flushCurrent = () => {
-    if (currentNumber === undefined) return;
-
-    records.push(createRecord(currentNumber, currentLines));
+    if (current) {
+      candidates.push(current);
+    }
   };
 
   for (const line of lines) {
@@ -172,19 +183,141 @@ export function buildRecords(text: string): STCKRecord[] {
 
     if (nomor !== undefined) {
       flushCurrent();
-      currentNumber = nomor;
-      currentLines = [line];
+      current = {
+        nomor,
+        rawLines: [line],
+      };
       continue;
     }
 
-    if (currentNumber !== undefined && line.trim()) {
-      currentLines.push(line);
+    if (current && line.trim()) {
+      current.rawLines.push(line);
     }
   }
 
   flushCurrent();
 
-  return records;
+  return candidates;
+}
+
+function isReasonableSequenceStep(
+  previous: number,
+  current: number,
+): boolean {
+  const gap = current - previous;
+
+  return (
+    gap === 0 ||
+    (gap > 0 && gap <= MAX_REASONABLE_SEQUENCE_GAP)
+  );
+}
+
+/**
+ * Selects the longest contiguous plausible STCK number sequence so numeric
+ * header/footer lines outside the table are not treated as records.
+ */
+function selectPlausibleSequence(
+  candidates: RecordCandidate[],
+): RecordCandidate[] {
+  if (candidates.length <= 1) return candidates;
+
+  let currentStart = 0;
+  let bestStart = 0;
+  let bestEnd = 1;
+
+  const considerCurrentSequence = (end: number) => {
+    const currentLength = end - currentStart;
+    const bestLength = bestEnd - bestStart;
+    const hasLowerStart =
+      currentLength === bestLength &&
+      candidates[currentStart].nomor <
+        candidates[bestStart].nomor;
+
+    if (currentLength > bestLength || hasLowerStart) {
+      bestStart = currentStart;
+      bestEnd = end;
+    }
+  };
+
+  for (let index = 1; index < candidates.length; index += 1) {
+    if (
+      !isReasonableSequenceStep(
+        candidates[index - 1].nomor,
+        candidates[index].nomor,
+      )
+    ) {
+      considerCurrentSequence(index);
+      currentStart = index;
+    }
+  }
+
+  considerCurrentSequence(candidates.length);
+
+  return candidates.slice(bestStart, bestEnd);
+}
+
+function buildRecordsWithWarnings(text: string): RecordBuildResult {
+  const candidates = collectRecordCandidates(text);
+  const selected = selectPlausibleSequence(candidates);
+  const selectedNumbers = new Set(
+    selected.map((candidate) => candidate.nomor),
+  );
+  const candidatesByNumber = new Map<number, RecordCandidate[]>();
+
+  for (const candidate of candidates) {
+    if (!selectedNumbers.has(candidate.nomor)) continue;
+
+    const matchingCandidates =
+      candidatesByNumber.get(candidate.nomor) ?? [];
+    matchingCandidates.push(candidate);
+    candidatesByNumber.set(candidate.nomor, matchingCandidates);
+  }
+
+  const warnings: STCKParserWarning[] = [];
+  const records: STCKRecord[] = [];
+  const addedNumbers = new Set<number>();
+
+  for (const candidate of selected) {
+    if (addedNumbers.has(candidate.nomor)) continue;
+
+    addedNumbers.add(candidate.nomor);
+
+    const matchingCandidates =
+      candidatesByNumber.get(candidate.nomor) ?? [candidate];
+
+    if (matchingCandidates.length > 1) {
+      warnings.push({
+        code: "DUPLICATE_RECORD_NUMBER",
+        nomor: candidate.nomor,
+        occurrences: matchingCandidates.length,
+        message:
+          `Nomor ${candidate.nomor} muncul ` +
+          `${matchingCandidates.length} kali dalam satu OCR.`,
+      });
+    }
+
+    records.push(
+      createRecord(
+        candidate.nomor,
+        matchingCandidates.flatMap(
+          (matchingCandidate) => matchingCandidate.rawLines,
+        ),
+      ),
+    );
+  }
+
+  return {
+    records,
+    warnings,
+  };
+}
+
+/**
+ * Builds records from sequence numbers rather than OCR line breaks. Lines
+ * before the first sequence number are treated as page/header noise.
+ */
+export function buildRecords(text: string): STCKRecord[] {
+  return buildRecordsWithWarnings(text).records;
 }
 
 function findVehiclePhrase(
@@ -248,12 +381,12 @@ export function parseJenisKendaraan(
   text: string,
   processedNumbers: Iterable<number> = [],
 ): ParserResult {
-  const previouslyProcessed = new Set(processedNumbers);
-  const processed = new Set(previouslyProcessed);
+  const processed = new Set(processedNumbers);
   const newlyProcessedNumbers: number[] = [];
   const counter = createCounter();
+  const buildResult = buildRecordsWithWarnings(text);
 
-  const records = buildRecords(text).map((record): STCKRecord => {
+  const records = buildResult.records.map((record): STCKRecord => {
     const detection = detectVehicle(
       getRecordContent(record.rawLines),
     );
@@ -318,6 +451,7 @@ export function parseJenisKendaraan(
     unknownRecords,
     newlyProcessedNumbers,
     processedNumbers: [...processed].sort((a, b) => a - b),
+    warnings: buildResult.warnings,
     confidence,
   };
 }
@@ -326,6 +460,7 @@ export type {
   ParserResult,
   STCKCategory,
   STCKCounter,
+  STCKParserWarning,
   STCKRecord,
   VehicleDetection,
 };
