@@ -19,9 +19,6 @@ function BatchUploader() {
   const markProcessedNumbers = useOCRStore(
     (state) => state.markProcessedNumbers
   );
-  const startBatchSession = useOCRStore(
-    (state) => state.startBatchSession
-  );
 
   const handleFiles = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -31,7 +28,6 @@ function BatchUploader() {
     if (!files || files.length === 0) return;
 
     clear();
-    startBatchSession();
 
     setProcessing(true);
 
