@@ -1,257 +1,466 @@
+import type {
+  ParserResult,
+  STCKCategory,
+  STCKCounter,
+  STCKParserWarning,
+  STCKRecord,
+  VehicleDetection,
+} from "../types/parser";
 import { vehicleDictionary } from "./vehicleDictionary";
 
-export type RecognizedLine = {
-  original: string;
-  normalized: string;
-  category: "C1" | "DP" | "F" | "EP";
+type OCRAlias = {
+  wrong: string;
+  correct: string;
 };
 
-export type ParserResult = {
-  C1: number;
-  DP: number;
-  F: number;
-  EP: number;
+const OCR_ALIASES: OCRAlias[] = [
+  { wrong: "MOBILPENUMPANG", correct: "MOBIL PENUMPANG" },
+  { wrong: "MOBILBARANG", correct: "MOBIL BARANG" },
+  { wrong: "SEPEDAMOTOR", correct: "SEPEDA MOTOR" },
+  { wrong: "PICKUFP", correct: "PICK UP" },
+  { wrong: "MINIBUSIS", correct: "MINIBUS" },
+  { wrong: "MINIBUSI", correct: "MINIBUS" },
+  { wrong: "MINIBUSS", correct: "MINIBUS" },
+  { wrong: "MINIBIS", correct: "MINIBUS" },
+  { wrong: "MINIBVS", correct: "MINIBUS" },
+  { wrong: "MICRO BUS", correct: "MICROBUS" },
+  { wrong: "MINI BUS", correct: "MINIBUS" },
+  { wrong: "BLINDVAN", correct: "BLIND VAN" },
+  { wrong: "PICKUF", correct: "PICK UP" },
+  { wrong: "PICKLP", correct: "PICK UP" },
+  { wrong: "PICKUP", correct: "PICK UP" },
+].sort((a, b) => b.wrong.length - a.wrong.length);
 
-  recognizedLines: RecognizedLine[];
+const RECORD_NUMBER_PATTERN =
+  /^\s*(\d+)(?=\s|[.|]|$)\s*(?:[.|]\s*)?/;
 
-  unknownLines: string[];
+// A gap of up to three keeps the sequence usable when OCR misses one or two
+// rows, while rejecting common numeric header/footer outliers.
+const MAX_REASONABLE_SEQUENCE_GAP = 3;
 
-  confidence: number;
-};
+const VEHICLE_KEYWORDS = (
+  Object.entries(vehicleDictionary) as [
+    STCKCategory,
+    readonly string[],
+  ][]
+)
+  .flatMap(([category, keywords]) =>
+    keywords.map((keyword) => ({
+      category,
+      keyword,
+    })),
+  )
+  .sort((a, b) => b.keyword.length - a.keyword.length);
 
-/* ===========================
- * NORMALIZE
- * =========================== */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
-function normalize(text: string): string {
+function phrasePattern(phrase: string): RegExp {
+  const words = phrase
+    .split(/\s+/)
+    .map(escapeRegExp)
+    .join("\\s+");
+
+  return new RegExp(`(?<!\\S)${words}(?=\\s|$)`, "g");
+}
+
+function collapseToSingleLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Normalizes OCR characters while retaining line boundaries for record
+ * construction. Digits are intentionally preserved because they are the
+ * primary key of an STCK row.
+ */
+export function normalize(text: string): string {
   return text
-    .toUpperCase()
-    .replace(/[|:;.,'"`()]/g, "")
-    .replace(/\s+/g, " ")
+    .normalize("NFKC")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) =>
+      line
+        .toUpperCase()
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .join("\n")
     .trim();
 }
 
-/* ===========================
- * KOREKSI OCR
- * =========================== */
-
-const OCR_ALIAS: Record<string, string> = {
-  // MINIBUS
-  MINIBIS: "MINIBUS",
-  MINIBVS: "MINIBUS",
-  MINIBUSI: "MINIBUS",
-  MINIBUSIS: "MINIBUS",
-  MINIBUSS: "MINIBUS",
-
-  // PICK UP
-  PICKUF: "PICK UP",
-  PICKLP: "PICK UP",
-  PICKUFP: "PICK UP",
-  PICKUP: "PICK UP",
-  "PICK-UP": "PICK UP",
-
-  // BLIND VAN
-  BLINDVAN: "BLIND VAN",
-};
-
-function correctOCR(text: string): string {
+/**
+ * Applies deterministic OCR aliases. This deliberately avoids fuzzy matching:
+ * every correction is reviewable and maps to one known canonical phrase.
+ */
+export function correctOCR(text: string): string {
   let result = normalize(text);
 
-  for (const [wrong, correct] of Object.entries(OCR_ALIAS)) {
-    result = result.replaceAll(wrong, correct);
+  for (const alias of OCR_ALIASES) {
+    result = result.replace(
+      phrasePattern(alias.wrong),
+      alias.correct,
+    );
   }
 
-  return result;
+  return result
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .join("\n")
+    .trim();
 }
 
-/* ===========================
- * LEVENSHTEIN
- * =========================== */
+export function extractRecordNumber(
+  line: string,
+): number | undefined {
+  const match = line.match(RECORD_NUMBER_PATTERN);
 
-function levenshtein(a: string, b: string): number {
-  const matrix = Array.from(
-    { length: b.length + 1 },
-    () => Array(a.length + 1).fill(0)
+  if (!match) return undefined;
+
+  const nomor = Number(match[1]);
+
+  return Number.isSafeInteger(nomor) && nomor > 0
+    ? nomor
+    : undefined;
+}
+
+function stripRecordNumber(line: string): string {
+  return line.replace(RECORD_NUMBER_PATTERN, "");
+}
+
+function getRecordContent(rawLines: string[]): string {
+  if (rawLines.length === 0) return "";
+
+  return [
+    stripRecordNumber(rawLines[0]),
+    ...rawLines.slice(1),
+  ].join("\n");
+}
+
+function createRecord(
+  nomor: number,
+  rawLines: string[],
+): STCKRecord {
+  const rawText = rawLines.join("\n").trim();
+  const normalizedText = collapseToSingleLine(
+    correctOCR(getRecordContent(rawLines)),
   );
 
-  for (let i = 0; i <= b.length; i++) matrix[i][0] = i;
-  for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
+  return {
+    nomor,
+    rawLines: [...rawLines],
+    rawText,
+    normalizedText,
+    confidence: 0,
+    status: "unknown",
+  };
+}
 
-  for (let i = 1; i <= b.length; i++) {
-    for (let j = 1; j <= a.length; j++) {
-      if (b[i - 1] === a[j - 1]) {
-        matrix[i][j] = matrix[i - 1][j - 1];
-      } else {
-        matrix[i][j] = Math.min(
-          matrix[i - 1][j - 1] + 1,
-          matrix[i - 1][j] + 1,
-          matrix[i][j - 1] + 1
-        );
-      }
+type RecordCandidate = {
+  nomor: number;
+  rawLines: string[];
+};
+
+type RecordBuildResult = {
+  records: STCKRecord[];
+  warnings: STCKParserWarning[];
+};
+
+function collectRecordCandidates(text: string): RecordCandidate[] {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const candidates: RecordCandidate[] = [];
+  let current: RecordCandidate | undefined;
+
+  const flushCurrent = () => {
+    if (current) {
+      candidates.push(current);
+    }
+  };
+
+  for (const line of lines) {
+    const nomor = extractRecordNumber(line);
+
+    if (nomor !== undefined) {
+      flushCurrent();
+      current = {
+        nomor,
+        rawLines: [line],
+      };
+      continue;
+    }
+
+    if (current && line.trim()) {
+      current.rawLines.push(line);
     }
   }
 
-  return matrix[b.length][a.length];
+  flushCurrent();
+
+  return candidates;
 }
 
-/* ===========================
- * MATCH KEYWORD
- * =========================== */
+function isReasonableSequenceStep(
+  previous: number,
+  current: number,
+): boolean {
+  const gap = current - previous;
 
-function matchKeyword(line: string, keywords: string[]): boolean {
-  const text = correctOCR(line);
+  return (
+    gap === 0 ||
+    (gap > 0 && gap <= MAX_REASONABLE_SEQUENCE_GAP)
+  );
+}
 
-  for (const keyword of keywords) {
-    const key = normalize(keyword);
+/**
+ * Selects the longest contiguous plausible STCK number sequence so numeric
+ * header/footer lines outside the table are not treated as records.
+ */
+function selectPlausibleSequence(
+  candidates: RecordCandidate[],
+): RecordCandidate[] {
+  if (candidates.length <= 1) return candidates;
 
-    // cocok persis
-    if (text.includes(key)) {
-      return true;
+  let currentStart = 0;
+  let bestStart = 0;
+  let bestEnd = 1;
+
+  const considerCurrentSequence = (end: number) => {
+    const currentLength = end - currentStart;
+    const bestLength = bestEnd - bestStart;
+    const hasLowerStart =
+      currentLength === bestLength &&
+      candidates[currentStart].nomor <
+        candidates[bestStart].nomor;
+
+    if (currentLength > bestLength || hasLowerStart) {
+      bestStart = currentStart;
+      bestEnd = end;
+    }
+  };
+
+  for (let index = 1; index < candidates.length; index += 1) {
+    if (
+      !isReasonableSequenceStep(
+        candidates[index - 1].nomor,
+        candidates[index].nomor,
+      )
+    ) {
+      considerCurrentSequence(index);
+      currentStart = index;
+    }
+  }
+
+  considerCurrentSequence(candidates.length);
+
+  return candidates.slice(bestStart, bestEnd);
+}
+
+function buildRecordsWithWarnings(text: string): RecordBuildResult {
+  const candidates = collectRecordCandidates(text);
+  const selected = selectPlausibleSequence(candidates);
+  const selectedNumbers = new Set(
+    selected.map((candidate) => candidate.nomor),
+  );
+  const candidatesByNumber = new Map<number, RecordCandidate[]>();
+
+  for (const candidate of candidates) {
+    if (!selectedNumbers.has(candidate.nomor)) continue;
+
+    const matchingCandidates =
+      candidatesByNumber.get(candidate.nomor) ?? [];
+    matchingCandidates.push(candidate);
+    candidatesByNumber.set(candidate.nomor, matchingCandidates);
+  }
+
+  const warnings: STCKParserWarning[] = [];
+  const records: STCKRecord[] = [];
+  const addedNumbers = new Set<number>();
+
+  for (const candidate of selected) {
+    if (addedNumbers.has(candidate.nomor)) continue;
+
+    addedNumbers.add(candidate.nomor);
+
+    const matchingCandidates =
+      candidatesByNumber.get(candidate.nomor) ?? [candidate];
+
+    if (matchingCandidates.length > 1) {
+      warnings.push({
+        code: "DUPLICATE_RECORD_NUMBER",
+        nomor: candidate.nomor,
+        occurrences: matchingCandidates.length,
+        message:
+          `Nomor ${candidate.nomor} muncul ` +
+          `${matchingCandidates.length} kali dalam satu OCR.`,
+      });
     }
 
-    // fuzzy matching
-    const distance = levenshtein(
-      text.replace(/\s/g, ""),
-      key.replace(/\s/g, "")
+    records.push(
+      createRecord(
+        candidate.nomor,
+        matchingCandidates.flatMap(
+          (matchingCandidate) => matchingCandidate.rawLines,
+        ),
+      ),
     );
+  }
 
-    if (distance <= 2) {
-      return true;
+  return {
+    records,
+    warnings,
+  };
+}
+
+/**
+ * Builds records from sequence numbers rather than OCR line breaks. Lines
+ * before the first sequence number are treated as page/header noise.
+ */
+export function buildRecords(text: string): STCKRecord[] {
+  return buildRecordsWithWarnings(text).records;
+}
+
+function findVehiclePhrase(
+  text: string,
+): Omit<VehicleDetection, "confidence"> | undefined {
+  const singleLine = collapseToSingleLine(text);
+
+  for (const item of VEHICLE_KEYWORDS) {
+    if (phrasePattern(item.keyword).test(singleLine)) {
+      return {
+        category: item.category,
+        matchedKeyword: item.keyword,
+      };
     }
   }
 
-  return false;
+  return undefined;
 }
 
-/* ===========================
- * PARSER
- * =========================== */
+/**
+ * Exact normalized phrases score 100. A match available only after a declared
+ * OCR alias correction scores 95. Unknown text scores 0 at record level.
+ */
+export function detectVehicle(
+  text: string,
+): VehicleDetection | undefined {
+  const normalizedText = collapseToSingleLine(normalize(text));
+  const exactMatch = findVehiclePhrase(normalizedText);
 
-export function parseJenisKendaraan(
-  text: string
-): ParserResult {
+  if (exactMatch) {
+    return {
+      ...exactMatch,
+      confidence: 100,
+    };
+  }
 
-  const result: ParserResult = {
+  const correctedText = collapseToSingleLine(
+    correctOCR(normalizedText),
+  );
+  const correctedMatch = findVehiclePhrase(correctedText);
+
+  if (!correctedMatch) return undefined;
+
+  return {
+    ...correctedMatch,
+    confidence: 95,
+  };
+}
+
+function createCounter(): STCKCounter {
+  return {
     C1: 0,
     DP: 0,
     F: 0,
     EP: 0,
-
-    recognizedLines: [],
-
-    unknownLines: [],
-
-    confidence: 100,
+    total: 0,
   };
+}
 
-  const lines = text
-    .split("\n")
-    .map((line) => ({
-      original: line,
-      normalized: correctOCR(line),
-    }))
-    .filter((line) => line.normalized.length > 0);
+export function parseJenisKendaraan(
+  text: string,
+  processedNumbers: Iterable<number> = [],
+): ParserResult {
+  const processed = new Set(processedNumbers);
+  const newlyProcessedNumbers: number[] = [];
+  const counter = createCounter();
+  const buildResult = buildRecordsWithWarnings(text);
 
-  console.log("===== HASIL NORMALIZE =====");
-
-  for (const line of lines) {
-    console.log(line.normalized);
-
-    if (
-      matchKeyword(
-        line.normalized,
-        vehicleDictionary.C1
-      )
-    ) {
-      result.C1++;
-
-      result.recognizedLines.push({
-        original: line.original,
-        normalized: line.normalized,
-        category: "C1",
-      });
-
-      continue;
-    }
-
-    if (
-      matchKeyword(
-        line.normalized,
-        vehicleDictionary.DP
-      )
-    ) {
-      result.DP++;
-
-      result.recognizedLines.push({
-        original: line.original,
-        normalized: line.normalized,
-        category: "DP",
-      });
-
-      continue;
-    }
-
-    if (
-      matchKeyword(
-        line.normalized,
-        vehicleDictionary.F
-      )
-    ) {
-      result.F++;
-
-      result.recognizedLines.push({
-        original: line.original,
-        normalized: line.normalized,
-        category: "F",
-      });
-
-      continue;
-    }
-
-    if (
-      matchKeyword(
-        line.normalized,
-        vehicleDictionary.EP
-      )
-    ) {
-      result.EP++;
-
-      result.recognizedLines.push({
-        original: line.original,
-        normalized: line.normalized,
-        category: "EP",
-      });
-
-      continue;
-    }
-
-    result.unknownLines.push(line.original);
-
-    console.warn(
-      "❌ Tidak dikenali:",
-      line.original
+  const records = buildResult.records.map((record): STCKRecord => {
+    const detection = detectVehicle(
+      getRecordContent(record.rawLines),
     );
-  }
 
-  const totalLine =
-    result.recognizedLines.length +
-    result.unknownLines.length;
+    const detectedRecord: STCKRecord = detection
+      ? {
+          ...record,
+          category: detection.category,
+          matchedKeyword: detection.matchedKeyword,
+          confidence: detection.confidence,
+        }
+      : record;
 
-  if (totalLine > 0) {
-    result.confidence = Math.round(
-      (result.recognizedLines.length /
-        totalLine) *
-        100
-    );
-  }
+    if (processed.has(record.nomor)) {
+      return {
+        ...detectedRecord,
+        status: "duplicate",
+      };
+    }
 
-  console.table({
-    C1: result.C1,
-    DP: result.DP,
-    F: result.F,
-    EP: result.EP,
-    confidence: result.confidence,
+    if (!detection) {
+      return detectedRecord;
+    }
+
+    processed.add(record.nomor);
+    newlyProcessedNumbers.push(record.nomor);
+    counter[detection.category] += 1;
+    counter.total += 1;
+
+    return {
+      ...detectedRecord,
+      status: "recognized",
+    };
   });
 
-  return result;
+  const recognizedRecords = records.filter(
+    (record) => record.status === "recognized",
+  );
+  const duplicateRecords = records.filter(
+    (record) => record.status === "duplicate",
+  );
+  const unknownRecords = records.filter(
+    (record) => record.status === "unknown",
+  );
+  const confidence =
+    records.length === 0
+      ? 0
+      : Math.round(
+          records.reduce(
+            (total, record) => total + record.confidence,
+            0,
+          ) / records.length,
+        );
+
+  return {
+    ...counter,
+    rawText: text,
+    normalizedText: correctOCR(text),
+    records,
+    recognizedRecords,
+    duplicateRecords,
+    unknownRecords,
+    newlyProcessedNumbers,
+    processedNumbers: [...processed].sort((a, b) => a - b),
+    warnings: buildResult.warnings,
+    confidence,
+  };
 }
+
+export type {
+  ParserResult,
+  STCKCategory,
+  STCKCounter,
+  STCKParserWarning,
+  STCKRecord,
+  VehicleDetection,
+};

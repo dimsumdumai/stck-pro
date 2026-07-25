@@ -1,3 +1,5 @@
+import type { STCKCategory } from "../types/parser";
+
 export const vehicleDictionary = {
   C1: [
     "SEPEDA MOTOR",
@@ -29,4 +31,4 @@ export const vehicleDictionary = {
     "MOBIL BUS",
     "BUS",
   ],
-};
+} as const satisfies Record<STCKCategory, readonly string[]>;
