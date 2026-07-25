@@ -32,11 +32,7 @@ const OCR_ALIASES: OCRAlias[] = [
 ].sort((a, b) => b.wrong.length - a.wrong.length);
 
 const RECORD_NUMBER_PATTERN =
-  /^\s*(\d+)(?=\s|[.|]|$)\s*(?:[.|]\s*)?/;
-
-// A gap of up to three keeps the sequence usable when OCR misses one or two
-// rows, while rejecting common numeric header/footer outliers.
-const MAX_REASONABLE_SEQUENCE_GAP = 3;
+  /^\s*(?:\[|\|)?\s*(\d+)(?=\s|\.|\||\[|\]|$)\s*(?:\.|\||\[|\])?\s*/;
 
 const VEHICLE_KEYWORDS = (
   Object.entries(vehicleDictionary) as [
@@ -200,73 +196,11 @@ function collectRecordCandidates(text: string): RecordCandidate[] {
   return candidates;
 }
 
-function isReasonableSequenceStep(
-  previous: number,
-  current: number,
-): boolean {
-  const gap = current - previous;
-
-  return (
-    gap === 0 ||
-    (gap > 0 && gap <= MAX_REASONABLE_SEQUENCE_GAP)
-  );
-}
-
-/**
- * Selects the longest contiguous plausible STCK number sequence so numeric
- * header/footer lines outside the table are not treated as records.
- */
-function selectPlausibleSequence(
-  candidates: RecordCandidate[],
-): RecordCandidate[] {
-  if (candidates.length <= 1) return candidates;
-
-  let currentStart = 0;
-  let bestStart = 0;
-  let bestEnd = 1;
-
-  const considerCurrentSequence = (end: number) => {
-    const currentLength = end - currentStart;
-    const bestLength = bestEnd - bestStart;
-    const hasLowerStart =
-      currentLength === bestLength &&
-      candidates[currentStart].nomor <
-        candidates[bestStart].nomor;
-
-    if (currentLength > bestLength || hasLowerStart) {
-      bestStart = currentStart;
-      bestEnd = end;
-    }
-  };
-
-  for (let index = 1; index < candidates.length; index += 1) {
-    if (
-      !isReasonableSequenceStep(
-        candidates[index - 1].nomor,
-        candidates[index].nomor,
-      )
-    ) {
-      considerCurrentSequence(index);
-      currentStart = index;
-    }
-  }
-
-  considerCurrentSequence(candidates.length);
-
-  return candidates.slice(bestStart, bestEnd);
-}
-
 function buildRecordsWithWarnings(text: string): RecordBuildResult {
   const candidates = collectRecordCandidates(text);
-  const selected = selectPlausibleSequence(candidates);
-  const selectedNumbers = new Set(
-    selected.map((candidate) => candidate.nomor),
-  );
   const candidatesByNumber = new Map<number, RecordCandidate[]>();
 
   for (const candidate of candidates) {
-    if (!selectedNumbers.has(candidate.nomor)) continue;
-
     const matchingCandidates =
       candidatesByNumber.get(candidate.nomor) ?? [];
     matchingCandidates.push(candidate);
@@ -275,34 +209,30 @@ function buildRecordsWithWarnings(text: string): RecordBuildResult {
 
   const warnings: STCKParserWarning[] = [];
   const records: STCKRecord[] = [];
-  const addedNumbers = new Set<number>();
 
-  for (const candidate of selected) {
-    if (addedNumbers.has(candidate.nomor)) continue;
+  for (const [nomor, matchingCandidates] of candidatesByNumber) {
+    const rawLines = matchingCandidates.flatMap(
+      (candidate) => candidate.rawLines,
+    );
+    const content = getRecordContent(rawLines);
 
-    addedNumbers.add(candidate.nomor);
-
-    const matchingCandidates =
-      candidatesByNumber.get(candidate.nomor) ?? [candidate];
+    // Parser V4 keeps only complete record segments backed by a vehicle
+    // phrase. Numeric headers, footers, and unrelated table values are noise.
+    if (!detectVehicle(content)) continue;
 
     if (matchingCandidates.length > 1) {
       warnings.push({
         code: "DUPLICATE_RECORD_NUMBER",
-        nomor: candidate.nomor,
+        nomor,
         occurrences: matchingCandidates.length,
         message:
-          `Nomor ${candidate.nomor} muncul ` +
+          `Nomor ${nomor} muncul ` +
           `${matchingCandidates.length} kali dalam satu OCR.`,
       });
     }
 
     records.push(
-      createRecord(
-        candidate.nomor,
-        matchingCandidates.flatMap(
-          (matchingCandidate) => matchingCandidate.rawLines,
-        ),
-      ),
+      createRecord(nomor, rawLines),
     );
   }
 

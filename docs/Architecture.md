@@ -1,10 +1,10 @@
-# STCK PRO Parser V3 Architecture
+# STCK PRO Parser V4 Architecture
 
 ## Overview
 
-Parser V3 converts full-image OCR text into numbered STCK records, classifies
-recognized vehicle phrases, prevents duplicate counting within a batch
-session, and preserves unknown records for operator review.
+Parser V4 segments full-image OCR text into numbered STCK records, classifies
+vehicle phrases per complete record, discards segments without a vehicle
+keyword as noise, and prevents duplicate counting within a batch session.
 
 The parser is deterministic. It relies on normalization, declared OCR aliases,
 record-number boundaries, and exact phrase matching. It does not use fuzzy or
@@ -21,7 +21,7 @@ Levenshtein matching as its primary detection mechanism.
    `processedNumbers`.
 4. Recognized numbers are added to the session immediately.
 5. The complete parser result and raw text are sent to `OCRReview`.
-6. Unknown numbers remain unprocessed until the operator presses **Save**.
+6. Numeric segments without a vehicle phrase are discarded as OCR noise.
 
 ### Batch upload
 
@@ -40,14 +40,15 @@ No crop operation is required or performed before OCR.
 Full-image OCR
   -> preserve raw lines
   -> extract numbered record candidates
-  -> select a plausible STCK number sequence
+  -> collect content until the next numbered candidate
   -> merge repeated numbers within the same OCR
   -> normalize record text
   -> apply declared OCR aliases
-  -> detect the longest vehicle phrase
+  -> detect the longest vehicle phrase per record
+  -> discard records without a vehicle phrase
   -> filter session duplicates
   -> count new recognized records
-  -> return recognized, duplicate, unknown, and warnings
+  -> return recognized, duplicate, and warnings
   -> operator review
 ```
 
@@ -67,19 +68,21 @@ OCR line. Supported examples include:
 Line breaks after the number are content, not new vehicle boundaries. All
 content is accumulated until another valid number candidate is found.
 
-### Reasonable sequence rule
+### Segmentation rule
 
-Numeric headers and footers are filtered by selecting the longest contiguous
-plausible STCK sequence:
+The parser starts a candidate when a line begins with:
 
-- The next number may repeat the current number.
-- The next number may increase by at most three.
-- A gap of three tolerates up to two missed OCR row numbers.
-- Decreasing numbers or larger jumps start a separate candidate sequence.
-- Only the longest plausible sequence is built as STCK records.
+- a positive integer, such as `120`
+- an OCR delimiter followed by an integer, such as `[96`
+- an integer followed by an OCR delimiter, such as `12 |`
 
-This keeps common year, page-number, and numeric footer outliers outside the
-record list while tolerating small OCR omissions.
+Every following line belongs to that candidate until another numbered
+candidate begins. Candidate numbers do not need to be ordered or close
+together. Vehicle detection runs against the complete accumulated record.
+
+Candidates without a vehicle phrase are discarded. This removes numeric
+headers and footers such as a standalone `5`, while allowing records `96`,
+`98`, `93`, and `120` to remain separate records.
 
 ### Repeated number in one OCR
 
@@ -112,9 +115,8 @@ checks.
 - A new batch session resets `processedNumbers`.
 - The array representation remains serializable if persistence is added later.
 
-Unknown records are not added during parsing. Pressing **Save** in
-`OCRReview` completes the review and marks all non-duplicate records, including
-reviewed unknown records, as processed for the current session.
+Segments without a vehicle phrase are not returned and are never added to
+`processedNumbers`. The existing review and Save workflow remains unchanged.
 
 ## Vehicle Detection
 
@@ -138,6 +140,8 @@ OCR alias correction have confidence `95`. Unknown records have confidence
 - One vehicle is represented by one numbered STCK record.
 - OCR line breaks are never treated as vehicle boundaries.
 - The record number is the primary key.
+- Record numbers do not need to be consecutive or increasing.
+- A segment without a vehicle phrase is discarded as noise.
 - One number can be counted at most once in an OCR and batch session.
 - Overlapping screenshots reuse the same session duplicate state.
 - Full-image OCR is required to retain the sequence-number column.
@@ -146,7 +150,7 @@ OCR alias correction have confidence `95`. Unknown records have confidence
 - `MOBIL PENUMPANG` is always category DP.
 - `MOBIL BUS`, `MICROBUS`, and `BUS` are category EP.
 - `SEPEDA MOTOR` is category C1.
-- Unknown and duplicate records never increment automatic counters.
+- Duplicate records never increment automatic counters.
 - Counters include only new records with status `recognized`.
 - Raw OCR and raw record lines are preserved for review.
 
