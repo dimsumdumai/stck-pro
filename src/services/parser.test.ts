@@ -8,7 +8,7 @@ import {
   parseJenisKendaraan,
 } from "./parser";
 
-describe("Parser V3", () => {
+describe("Parser V4", () => {
   it("membaca satu record dalam satu baris", () => {
     const result = parseJenisKendaraan(
       "1 IRMANSYAH HARAHAP MOBIL BARANG PICK UP",
@@ -163,16 +163,13 @@ describe("Parser V3", () => {
     expect(result.C1).toBe(1);
   });
 
-  it("tidak menghitung record unknown", () => {
+  it("membuang record tanpa vehicle phrase sebagai noise", () => {
     const result = parseJenisKendaraan(
       "1 PEMILIK KENDARAAN TIDAK TERBACA",
     );
 
-    expect(result.unknownRecords).toHaveLength(1);
-    expect(result.unknownRecords[0]).toMatchObject({
-      status: "unknown",
-      confidence: 0,
-    });
+    expect(result.records).toHaveLength(0);
+    expect(result.unknownRecords).toHaveLength(0);
     expect(result.total).toBe(0);
   });
 

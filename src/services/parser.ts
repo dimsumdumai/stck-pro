@@ -32,12 +32,7 @@ const OCR_ALIASES: OCRAlias[] = [
 ].sort((a, b) => b.wrong.length - a.wrong.length);
 
 const RECORD_NUMBER_PATTERN =
-  /^\s*(\d+)(?=\s|[.|]|$)\s*(?:[.|]\s*)?/;
-
-// A gap of up to three keeps the sequence usable when OCR misses one or two
-// rows, while rejecting common numeric header/footer outliers.
-const MAX_REASONABLE_SEQUENCE_GAP = 3;
-const VEHICLE_PHRASE_SCORE = 1_000;
+  /^\s*(?:\[|\|)?\s*(\d+)(?=\s|\.|\||\[|\]|$)\s*(?:\.|\||\[|\])?\s*/;
 
 const VEHICLE_KEYWORDS = (
   Object.entries(vehicleDictionary) as [
@@ -201,123 +196,11 @@ function collectRecordCandidates(text: string): RecordCandidate[] {
   return candidates;
 }
 
-function isReasonableSequenceStep(
-  previous: number,
-  current: number,
-): boolean {
-  const gap = current - previous;
-
-  return (
-    gap === 0 ||
-    (gap > 0 && gap <= MAX_REASONABLE_SEQUENCE_GAP)
-  );
-}
-
-function scoreRecordCandidate(candidate: RecordCandidate): number {
-  const content = getRecordContent(candidate.rawLines);
-  const normalizedContent = collapseToSingleLine(normalize(content));
-
-  // A number without record content is header/footer noise, not a record.
-  if (!normalizedContent) return 0;
-
-  const tokenCount = normalizedContent.split(" ").length;
-  const columnSignals =
-    content.match(/[[\]|]/g)?.length ?? 0;
-  const vehicleScore = detectVehicle(content)
-    ? VEHICLE_PHRASE_SCORE
-    : 0;
-
-  return (
-    vehicleScore +
-    Math.min(normalizedContent.length, 200) +
-    Math.min(tokenCount, 20) * 5 +
-    Math.min(columnSignals, 10) * 10
-  );
-}
-
-/**
- * Selects a plausible STCK sequence only after each candidate is scored from
- * its record content. Vehicle phrases are stronger than standalone numeric
- * header/footer lines, regardless of the first record number.
- */
-function selectPlausibleSequence(
-  candidates: RecordCandidate[],
-): RecordCandidate[] {
-  const scoredCandidates = candidates
-    .map((candidate) => ({
-      candidate,
-      score: scoreRecordCandidate(candidate),
-    }))
-    .filter((item) => item.score > 0);
-
-  if (scoredCandidates.length <= 1) {
-    return scoredCandidates.map((item) => item.candidate);
-  }
-
-  const meaningfulCandidates = scoredCandidates.map(
-    (item) => item.candidate,
-  );
-  const candidateScores = scoredCandidates.map(
-    (item) => item.score,
-  );
-
-  let currentStart = 0;
-  let currentScore = candidateScores[0];
-  let bestStart = 0;
-  let bestEnd = 1;
-  let bestScore = currentScore;
-
-  const considerCurrentSequence = (end: number) => {
-    const currentLength = end - currentStart;
-    const bestLength = bestEnd - bestStart;
-    const isStronger = currentScore > bestScore;
-    const isLonger =
-      currentScore === bestScore &&
-      currentLength > bestLength;
-
-    if (isStronger || isLonger) {
-      bestStart = currentStart;
-      bestEnd = end;
-      bestScore = currentScore;
-    }
-  };
-
-  for (
-    let index = 1;
-    index < meaningfulCandidates.length;
-    index += 1
-  ) {
-    if (
-      !isReasonableSequenceStep(
-        meaningfulCandidates[index - 1].nomor,
-        meaningfulCandidates[index].nomor,
-      )
-    ) {
-      considerCurrentSequence(index);
-      currentStart = index;
-      currentScore = candidateScores[index];
-      continue;
-    }
-
-    currentScore += candidateScores[index];
-  }
-
-  considerCurrentSequence(meaningfulCandidates.length);
-
-  return meaningfulCandidates.slice(bestStart, bestEnd);
-}
-
 function buildRecordsWithWarnings(text: string): RecordBuildResult {
   const candidates = collectRecordCandidates(text);
-  const selected = selectPlausibleSequence(candidates);
-  const selectedNumbers = new Set(
-    selected.map((candidate) => candidate.nomor),
-  );
   const candidatesByNumber = new Map<number, RecordCandidate[]>();
 
   for (const candidate of candidates) {
-    if (!selectedNumbers.has(candidate.nomor)) continue;
-
     const matchingCandidates =
       candidatesByNumber.get(candidate.nomor) ?? [];
     matchingCandidates.push(candidate);
@@ -326,34 +209,30 @@ function buildRecordsWithWarnings(text: string): RecordBuildResult {
 
   const warnings: STCKParserWarning[] = [];
   const records: STCKRecord[] = [];
-  const addedNumbers = new Set<number>();
 
-  for (const candidate of selected) {
-    if (addedNumbers.has(candidate.nomor)) continue;
+  for (const [nomor, matchingCandidates] of candidatesByNumber) {
+    const rawLines = matchingCandidates.flatMap(
+      (candidate) => candidate.rawLines,
+    );
+    const content = getRecordContent(rawLines);
 
-    addedNumbers.add(candidate.nomor);
-
-    const matchingCandidates =
-      candidatesByNumber.get(candidate.nomor) ?? [candidate];
+    // Parser V4 keeps only complete record segments backed by a vehicle
+    // phrase. Numeric headers, footers, and unrelated table values are noise.
+    if (!detectVehicle(content)) continue;
 
     if (matchingCandidates.length > 1) {
       warnings.push({
         code: "DUPLICATE_RECORD_NUMBER",
-        nomor: candidate.nomor,
+        nomor,
         occurrences: matchingCandidates.length,
         message:
-          `Nomor ${candidate.nomor} muncul ` +
+          `Nomor ${nomor} muncul ` +
           `${matchingCandidates.length} kali dalam satu OCR.`,
       });
     }
 
     records.push(
-      createRecord(
-        candidate.nomor,
-        matchingCandidates.flatMap(
-          (matchingCandidate) => matchingCandidate.rawLines,
-        ),
-      ),
+      createRecord(nomor, rawLines),
     );
   }
 
