@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { useHistoryStore } from "../store/historyStore";
 import { exportHistoryExcel } from "../services/excelService";
@@ -63,9 +63,20 @@ function History() {
     pageSize
   );
 
-  useEffect(() => {
+  const handleKeywordChange = (value: string) => {
+    setKeyword(value);
     setPage(1);
-  }, [keyword, golongan, sort]);
+  };
+
+  const handleGolonganChange = (value: string) => {
+    setGolongan(value);
+    setPage(1);
+  };
+
+  const handleSortChange = (value: SortType) => {
+    setSort(value);
+    setPage(1);
+  };
 
   const handleClear = () => {
     if (!confirm("Hapus seluruh riwayat scan?")) {
@@ -107,11 +118,11 @@ function History() {
 
       <HistoryToolbar
         keyword={keyword}
-        setKeyword={setKeyword}
+        setKeyword={handleKeywordChange}
         golongan={golongan}
-        setGolongan={setGolongan}
+        setGolongan={handleGolonganChange}
         sort={sort}
-        setSort={setSort}
+        setSort={handleSortChange}
       />
 
       {/* Table */}

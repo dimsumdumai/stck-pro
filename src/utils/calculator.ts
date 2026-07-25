@@ -1,7 +1,7 @@
 import { TARIF } from "../constants/tarif";
-import type { ParserResult } from "../types/parser.ts";
+import type { STCKCounter } from "../types/parser.ts";
 
-export function calculateSummary(hasil: ParserResult) {
+export function calculateSummary(hasil: STCKCounter) {
   const totalUnit =
     hasil.C1 +
     hasil.DP +
@@ -20,7 +20,7 @@ export function calculateSummary(hasil: ParserResult) {
   };
 }
 
-export function createTableData(hasil: ParserResult) {
+export function createTableData(hasil: STCKCounter) {
   return [
     {
       id: 1,

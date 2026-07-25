@@ -8,7 +8,7 @@ import BatchTable from "../components/calculator/BatchTable";
 
 import { initialData } from "../data/stckData";
 
-import type { ParserResult } from "../types/parser";
+import type { STCKCounter } from "../types/parser";
 
 import {
   calculateSummary,
@@ -20,7 +20,7 @@ function Calculator() {
 
   const [mode, setMode] = useState<"single" | "batch">("single");
 
-  const handleOCRResult = (hasil: ParserResult) => {
+  const handleOCRResult = (hasil: STCKCounter) => {
     const tableData = createTableData(hasil);
 
     setData(tableData);

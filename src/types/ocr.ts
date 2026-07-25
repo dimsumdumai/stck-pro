@@ -1,11 +1,6 @@
-export interface OCRResult {
+import type { ParserResult } from "./parser";
+
+export type OCRResult = ParserResult & {
   fileName: string;
   imageUrl: string;
-
-  C1: number;
-  DP: number;
-  F: number;
-  EP: number;
-
-  confidence: number;
-}
+};

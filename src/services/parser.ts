@@ -1,257 +1,331 @@
+import type {
+  ParserResult,
+  STCKCategory,
+  STCKCounter,
+  STCKRecord,
+  VehicleDetection,
+} from "../types/parser";
 import { vehicleDictionary } from "./vehicleDictionary";
 
-export type RecognizedLine = {
-  original: string;
-  normalized: string;
-  category: "C1" | "DP" | "F" | "EP";
+type OCRAlias = {
+  wrong: string;
+  correct: string;
 };
 
-export type ParserResult = {
-  C1: number;
-  DP: number;
-  F: number;
-  EP: number;
+const OCR_ALIASES: OCRAlias[] = [
+  { wrong: "MOBILPENUMPANG", correct: "MOBIL PENUMPANG" },
+  { wrong: "MOBILBARANG", correct: "MOBIL BARANG" },
+  { wrong: "SEPEDAMOTOR", correct: "SEPEDA MOTOR" },
+  { wrong: "PICKUFP", correct: "PICK UP" },
+  { wrong: "MINIBUSIS", correct: "MINIBUS" },
+  { wrong: "MINIBUSI", correct: "MINIBUS" },
+  { wrong: "MINIBUSS", correct: "MINIBUS" },
+  { wrong: "MINIBIS", correct: "MINIBUS" },
+  { wrong: "MINIBVS", correct: "MINIBUS" },
+  { wrong: "MICRO BUS", correct: "MICROBUS" },
+  { wrong: "MINI BUS", correct: "MINIBUS" },
+  { wrong: "BLINDVAN", correct: "BLIND VAN" },
+  { wrong: "PICKUF", correct: "PICK UP" },
+  { wrong: "PICKLP", correct: "PICK UP" },
+  { wrong: "PICKUP", correct: "PICK UP" },
+].sort((a, b) => b.wrong.length - a.wrong.length);
 
-  recognizedLines: RecognizedLine[];
+const RECORD_NUMBER_PATTERN =
+  /^\s*(\d+)(?=\s|[.|]|$)\s*(?:[.|]\s*)?/;
 
-  unknownLines: string[];
+const VEHICLE_KEYWORDS = (
+  Object.entries(vehicleDictionary) as [
+    STCKCategory,
+    readonly string[],
+  ][]
+)
+  .flatMap(([category, keywords]) =>
+    keywords.map((keyword) => ({
+      category,
+      keyword,
+    })),
+  )
+  .sort((a, b) => b.keyword.length - a.keyword.length);
 
-  confidence: number;
-};
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
-/* ===========================
- * NORMALIZE
- * =========================== */
+function phrasePattern(phrase: string): RegExp {
+  const words = phrase
+    .split(/\s+/)
+    .map(escapeRegExp)
+    .join("\\s+");
 
-function normalize(text: string): string {
+  return new RegExp(`(?<!\\S)${words}(?=\\s|$)`, "g");
+}
+
+function collapseToSingleLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Normalizes OCR characters while retaining line boundaries for record
+ * construction. Digits are intentionally preserved because they are the
+ * primary key of an STCK row.
+ */
+export function normalize(text: string): string {
   return text
-    .toUpperCase()
-    .replace(/[|:;.,'"`()]/g, "")
-    .replace(/\s+/g, " ")
+    .normalize("NFKC")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) =>
+      line
+        .toUpperCase()
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .join("\n")
     .trim();
 }
 
-/* ===========================
- * KOREKSI OCR
- * =========================== */
-
-const OCR_ALIAS: Record<string, string> = {
-  // MINIBUS
-  MINIBIS: "MINIBUS",
-  MINIBVS: "MINIBUS",
-  MINIBUSI: "MINIBUS",
-  MINIBUSIS: "MINIBUS",
-  MINIBUSS: "MINIBUS",
-
-  // PICK UP
-  PICKUF: "PICK UP",
-  PICKLP: "PICK UP",
-  PICKUFP: "PICK UP",
-  PICKUP: "PICK UP",
-  "PICK-UP": "PICK UP",
-
-  // BLIND VAN
-  BLINDVAN: "BLIND VAN",
-};
-
-function correctOCR(text: string): string {
+/**
+ * Applies deterministic OCR aliases. This deliberately avoids fuzzy matching:
+ * every correction is reviewable and maps to one known canonical phrase.
+ */
+export function correctOCR(text: string): string {
   let result = normalize(text);
 
-  for (const [wrong, correct] of Object.entries(OCR_ALIAS)) {
-    result = result.replaceAll(wrong, correct);
+  for (const alias of OCR_ALIASES) {
+    result = result.replace(
+      phrasePattern(alias.wrong),
+      alias.correct,
+    );
   }
 
-  return result;
+  return result
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .join("\n")
+    .trim();
 }
 
-/* ===========================
- * LEVENSHTEIN
- * =========================== */
+export function extractRecordNumber(
+  line: string,
+): number | undefined {
+  const match = line.match(RECORD_NUMBER_PATTERN);
 
-function levenshtein(a: string, b: string): number {
-  const matrix = Array.from(
-    { length: b.length + 1 },
-    () => Array(a.length + 1).fill(0)
+  if (!match) return undefined;
+
+  const nomor = Number(match[1]);
+
+  return Number.isSafeInteger(nomor) ? nomor : undefined;
+}
+
+function stripRecordNumber(line: string): string {
+  return line.replace(RECORD_NUMBER_PATTERN, "");
+}
+
+function getRecordContent(rawLines: string[]): string {
+  if (rawLines.length === 0) return "";
+
+  return [
+    stripRecordNumber(rawLines[0]),
+    ...rawLines.slice(1),
+  ].join("\n");
+}
+
+function createRecord(
+  nomor: number,
+  rawLines: string[],
+): STCKRecord {
+  const rawText = rawLines.join("\n").trim();
+  const normalizedText = collapseToSingleLine(
+    correctOCR(getRecordContent(rawLines)),
   );
 
-  for (let i = 0; i <= b.length; i++) matrix[i][0] = i;
-  for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
+  return {
+    nomor,
+    rawLines: [...rawLines],
+    rawText,
+    normalizedText,
+    confidence: 0,
+    status: "unknown",
+  };
+}
 
-  for (let i = 1; i <= b.length; i++) {
-    for (let j = 1; j <= a.length; j++) {
-      if (b[i - 1] === a[j - 1]) {
-        matrix[i][j] = matrix[i - 1][j - 1];
-      } else {
-        matrix[i][j] = Math.min(
-          matrix[i - 1][j - 1] + 1,
-          matrix[i - 1][j] + 1,
-          matrix[i][j - 1] + 1
-        );
-      }
+/**
+ * Builds records from sequence numbers rather than OCR line breaks. Lines
+ * before the first sequence number are treated as page/header noise.
+ */
+export function buildRecords(text: string): STCKRecord[] {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const records: STCKRecord[] = [];
+
+  let currentNumber: number | undefined;
+  let currentLines: string[] = [];
+
+  const flushCurrent = () => {
+    if (currentNumber === undefined) return;
+
+    records.push(createRecord(currentNumber, currentLines));
+  };
+
+  for (const line of lines) {
+    const nomor = extractRecordNumber(line);
+
+    if (nomor !== undefined) {
+      flushCurrent();
+      currentNumber = nomor;
+      currentLines = [line];
+      continue;
+    }
+
+    if (currentNumber !== undefined && line.trim()) {
+      currentLines.push(line);
     }
   }
 
-  return matrix[b.length][a.length];
+  flushCurrent();
+
+  return records;
 }
 
-/* ===========================
- * MATCH KEYWORD
- * =========================== */
+function findVehiclePhrase(
+  text: string,
+): Omit<VehicleDetection, "confidence"> | undefined {
+  const singleLine = collapseToSingleLine(text);
 
-function matchKeyword(line: string, keywords: string[]): boolean {
-  const text = correctOCR(line);
-
-  for (const keyword of keywords) {
-    const key = normalize(keyword);
-
-    // cocok persis
-    if (text.includes(key)) {
-      return true;
-    }
-
-    // fuzzy matching
-    const distance = levenshtein(
-      text.replace(/\s/g, ""),
-      key.replace(/\s/g, "")
-    );
-
-    if (distance <= 2) {
-      return true;
+  for (const item of VEHICLE_KEYWORDS) {
+    if (phrasePattern(item.keyword).test(singleLine)) {
+      return {
+        category: item.category,
+        matchedKeyword: item.keyword,
+      };
     }
   }
 
-  return false;
+  return undefined;
 }
 
-/* ===========================
- * PARSER
- * =========================== */
+/**
+ * Exact normalized phrases score 100. A match available only after a declared
+ * OCR alias correction scores 95. Unknown text scores 0 at record level.
+ */
+export function detectVehicle(
+  text: string,
+): VehicleDetection | undefined {
+  const normalizedText = collapseToSingleLine(normalize(text));
+  const exactMatch = findVehiclePhrase(normalizedText);
 
-export function parseJenisKendaraan(
-  text: string
-): ParserResult {
+  if (exactMatch) {
+    return {
+      ...exactMatch,
+      confidence: 100,
+    };
+  }
 
-  const result: ParserResult = {
+  const correctedText = collapseToSingleLine(
+    correctOCR(normalizedText),
+  );
+  const correctedMatch = findVehiclePhrase(correctedText);
+
+  if (!correctedMatch) return undefined;
+
+  return {
+    ...correctedMatch,
+    confidence: 95,
+  };
+}
+
+function createCounter(): STCKCounter {
+  return {
     C1: 0,
     DP: 0,
     F: 0,
     EP: 0,
-
-    recognizedLines: [],
-
-    unknownLines: [],
-
-    confidence: 100,
+    total: 0,
   };
+}
 
-  const lines = text
-    .split("\n")
-    .map((line) => ({
-      original: line,
-      normalized: correctOCR(line),
-    }))
-    .filter((line) => line.normalized.length > 0);
+export function parseJenisKendaraan(
+  text: string,
+  processedNumbers: Iterable<number> = [],
+): ParserResult {
+  const previouslyProcessed = new Set(processedNumbers);
+  const processed = new Set(previouslyProcessed);
+  const newlyProcessedNumbers: number[] = [];
+  const counter = createCounter();
 
-  console.log("===== HASIL NORMALIZE =====");
-
-  for (const line of lines) {
-    console.log(line.normalized);
-
-    if (
-      matchKeyword(
-        line.normalized,
-        vehicleDictionary.C1
-      )
-    ) {
-      result.C1++;
-
-      result.recognizedLines.push({
-        original: line.original,
-        normalized: line.normalized,
-        category: "C1",
-      });
-
-      continue;
-    }
-
-    if (
-      matchKeyword(
-        line.normalized,
-        vehicleDictionary.DP
-      )
-    ) {
-      result.DP++;
-
-      result.recognizedLines.push({
-        original: line.original,
-        normalized: line.normalized,
-        category: "DP",
-      });
-
-      continue;
-    }
-
-    if (
-      matchKeyword(
-        line.normalized,
-        vehicleDictionary.F
-      )
-    ) {
-      result.F++;
-
-      result.recognizedLines.push({
-        original: line.original,
-        normalized: line.normalized,
-        category: "F",
-      });
-
-      continue;
-    }
-
-    if (
-      matchKeyword(
-        line.normalized,
-        vehicleDictionary.EP
-      )
-    ) {
-      result.EP++;
-
-      result.recognizedLines.push({
-        original: line.original,
-        normalized: line.normalized,
-        category: "EP",
-      });
-
-      continue;
-    }
-
-    result.unknownLines.push(line.original);
-
-    console.warn(
-      "❌ Tidak dikenali:",
-      line.original
+  const records = buildRecords(text).map((record): STCKRecord => {
+    const detection = detectVehicle(
+      getRecordContent(record.rawLines),
     );
-  }
 
-  const totalLine =
-    result.recognizedLines.length +
-    result.unknownLines.length;
+    const detectedRecord: STCKRecord = detection
+      ? {
+          ...record,
+          category: detection.category,
+          matchedKeyword: detection.matchedKeyword,
+          confidence: detection.confidence,
+        }
+      : record;
 
-  if (totalLine > 0) {
-    result.confidence = Math.round(
-      (result.recognizedLines.length /
-        totalLine) *
-        100
-    );
-  }
+    if (processed.has(record.nomor)) {
+      return {
+        ...detectedRecord,
+        status: "duplicate",
+      };
+    }
 
-  console.table({
-    C1: result.C1,
-    DP: result.DP,
-    F: result.F,
-    EP: result.EP,
-    confidence: result.confidence,
+    if (!detection) {
+      return detectedRecord;
+    }
+
+    processed.add(record.nomor);
+    newlyProcessedNumbers.push(record.nomor);
+    counter[detection.category] += 1;
+    counter.total += 1;
+
+    return {
+      ...detectedRecord,
+      status: "recognized",
+    };
   });
 
-  return result;
+  const recognizedRecords = records.filter(
+    (record) => record.status === "recognized",
+  );
+  const duplicateRecords = records.filter(
+    (record) => record.status === "duplicate",
+  );
+  const unknownRecords = records.filter(
+    (record) => record.status === "unknown",
+  );
+  const confidence =
+    records.length === 0
+      ? 0
+      : Math.round(
+          records.reduce(
+            (total, record) => total + record.confidence,
+            0,
+          ) / records.length,
+        );
+
+  return {
+    ...counter,
+    rawText: text,
+    normalizedText: correctOCR(text),
+    records,
+    recognizedRecords,
+    duplicateRecords,
+    unknownRecords,
+    newlyProcessedNumbers,
+    processedNumbers: [...processed].sort((a, b) => a - b),
+    confidence,
+  };
 }
+
+export type {
+  ParserResult,
+  STCKCategory,
+  STCKCounter,
+  STCKRecord,
+  VehicleDetection,
+};

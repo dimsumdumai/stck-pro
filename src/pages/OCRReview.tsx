@@ -20,6 +20,9 @@ const TARIF = {
 export default function OCRReview() {
   const result = useOCRStore((state) => state.result);
   const clearOCR = useOCRStore((state) => state.clear);
+  const markProcessedNumbers = useOCRStore(
+    (state) => state.markProcessedNumbers
+  );
 
   const addHistory = useHistoryStore(
     (state) => state.addHistory
@@ -27,12 +30,12 @@ export default function OCRReview() {
 
   const navigate = useNavigate();
 
-  const [form, setForm] = useState({
-    C1: 0,
-    DP: 0,
-    F: 0,
-    EP: 0,
-  });
+  const [form, setForm] = useState(() => ({
+    C1: result?.C1 ?? 0,
+    DP: result?.DP ?? 0,
+    F: result?.F ?? 0,
+    EP: result?.EP ?? 0,
+  }));
 
   // Redirect jika halaman dibuka langsung tanpa hasil OCR
   useEffect(() => {
@@ -40,18 +43,6 @@ export default function OCRReview() {
       navigate("/");
     }
   }, [result, navigate]);
-
-  // Isi form dari hasil OCR
-  useEffect(() => {
-    if (!result) return;
-
-    setForm({
-      C1: result.C1,
-      DP: result.DP,
-      F: result.F,
-      EP: result.EP,
-    });
-  }, [result]);
 
   const totalUnit = useMemo(() => {
     return (
@@ -98,6 +89,14 @@ export default function OCRReview() {
 
   const handleSave = () => {
     if (!result) return;
+
+    // Unknown records become processed only after the operator has reviewed
+    // and saved the manually adjustable counters on this page.
+    markProcessedNumbers(
+      result.records
+        .filter((record) => record.status !== "duplicate")
+        .map((record) => record.nomor)
+    );
 
     addHistory({
       id: crypto.randomUUID(),
@@ -296,6 +295,96 @@ export default function OCRReview() {
             </div>
 
           </div>
+
+          {result && (
+            <div className="mt-6 border-t pt-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h3 className="font-semibold">
+                  Review Record
+                </h3>
+
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <span className="rounded-full bg-green-100 px-3 py-1 text-green-700">
+                    Dikenali {result.recognizedRecords.length}
+                  </span>
+                  <span className="rounded-full bg-amber-100 px-3 py-1 text-amber-700">
+                    Duplikat {result.duplicateRecords.length}
+                  </span>
+                  <span className="rounded-full bg-gray-200 px-3 py-1 text-gray-700">
+                    Perlu review {result.unknownRecords.length}
+                  </span>
+                </div>
+              </div>
+
+              <div className="max-h-[360px] overflow-auto rounded-xl border">
+                <table className="w-full text-left text-sm">
+                  <thead className="sticky top-0 bg-gray-100">
+                    <tr>
+                      <th className="p-3">No.</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3">Gol.</th>
+                      <th className="p-3">Keyword</th>
+                      <th className="p-3">Raw OCR</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {result.records.map((record, index) => (
+                      <tr
+                        key={`${record.nomor}-${index}`}
+                        className="border-t align-top"
+                      >
+                        <td className="p-3 font-medium">
+                          {record.nomor}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`rounded-full px-2 py-1 text-xs ${
+                              record.status === "recognized"
+                                ? "bg-green-100 text-green-700"
+                                : record.status === "duplicate"
+                                  ? "bg-amber-100 text-amber-700"
+                                  : "bg-gray-200 text-gray-700"
+                            }`}
+                          >
+                            {record.status}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          {record.category ?? "—"}
+                        </td>
+                        <td className="p-3">
+                          {record.matchedKeyword ?? "—"}
+                          <div className="mt-1 text-xs text-gray-500">
+                            {record.confidence}%
+                          </div>
+                        </td>
+                        <td className="max-w-[280px] whitespace-pre-wrap p-3 text-xs text-gray-600">
+                          {record.rawText}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {result.records.length === 0 && (
+                <p className="mt-3 text-sm text-gray-500">
+                  Tidak ada record bernomor yang ditemukan.
+                </p>
+              )}
+
+              <details className="mt-4 rounded-xl bg-gray-100 p-4">
+                <summary className="cursor-pointer font-medium">
+                  Lihat raw text OCR
+                </summary>
+
+                <pre className="mt-3 overflow-auto whitespace-pre-wrap text-xs text-gray-700">
+                  {result.rawText}
+                </pre>
+              </details>
+            </div>
+          )}
         </div>
 
       </div>
@@ -359,4 +448,3 @@ function NumberField({
     </div>
   );
 }
-

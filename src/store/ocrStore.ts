@@ -2,20 +2,32 @@ import { create } from "zustand";
 import type { OCRResult } from "../types/ocr";
 
 interface OCRStore {
-
-    result: OCRResult | null;
-
-    setResult:(result:OCRResult)=>void;
-
-    clear:()=>void;
+  result: OCRResult | null;
+  processedNumbers: number[];
+  setResult: (result: OCRResult) => void;
+  markProcessedNumbers: (numbers: Iterable<number>) => void;
+  resetProcessedNumbers: () => void;
+  clear: () => void;
 }
 
-export const useOCRStore=create<OCRStore>((set)=>({
+export const useOCRStore = create<OCRStore>((set) => ({
+  result: null,
+  processedNumbers: [],
 
-    result:null,
+  setResult: (result) => set({ result }),
 
-    setResult:(result)=>set({result}),
+  markProcessedNumbers: (numbers) =>
+    set((state) => ({
+      processedNumbers: [
+        ...new Set([
+          ...state.processedNumbers,
+          ...numbers,
+        ]),
+      ].sort((a, b) => a - b),
+    })),
 
-    clear:()=>set({result:null})
+  resetProcessedNumbers: () =>
+    set({ processedNumbers: [] }),
 
+  clear: () => set({ result: null }),
 }));
