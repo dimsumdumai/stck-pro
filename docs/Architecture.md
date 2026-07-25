@@ -69,17 +69,21 @@ content is accumulated until another valid number candidate is found.
 
 ### Reasonable sequence rule
 
-Numeric headers and footers are filtered by selecting the longest contiguous
-plausible STCK sequence:
+Numeric headers and footers are filtered by scoring record content before
+selecting a plausible STCK sequence:
 
+- A number without record content is ignored.
+- A detected vehicle phrase is the strongest candidate signal.
+- Content length, token count, and OCR column delimiters are supporting signals.
 - The next number may repeat the current number.
 - The next number may increase by at most three.
 - A gap of three tolerates up to two missed OCR row numbers.
 - Decreasing numbers or larger jumps start a separate candidate sequence.
-- Only the longest plausible sequence is built as STCK records.
+- The strongest sequence is built as STCK records; sequence length breaks equal
+  scores.
 
 This keeps common year, page-number, and numeric footer outliers outside the
-record list while tolerating small OCR omissions.
+record list while allowing a screenshot to begin at any valid record number.
 
 ### Repeated number in one OCR
 

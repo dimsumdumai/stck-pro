@@ -37,6 +37,7 @@ const RECORD_NUMBER_PATTERN =
 // A gap of up to three keeps the sequence usable when OCR misses one or two
 // rows, while rejecting common numeric header/footer outliers.
 const MAX_REASONABLE_SEQUENCE_GAP = 3;
+const VEHICLE_PHRASE_SCORE = 1_000;
 
 const VEHICLE_KEYWORDS = (
   Object.entries(vehicleDictionary) as [
@@ -212,48 +213,98 @@ function isReasonableSequenceStep(
   );
 }
 
+function scoreRecordCandidate(candidate: RecordCandidate): number {
+  const content = getRecordContent(candidate.rawLines);
+  const normalizedContent = collapseToSingleLine(normalize(content));
+
+  // A number without record content is header/footer noise, not a record.
+  if (!normalizedContent) return 0;
+
+  const tokenCount = normalizedContent.split(" ").length;
+  const columnSignals =
+    content.match(/[[\]|]/g)?.length ?? 0;
+  const vehicleScore = detectVehicle(content)
+    ? VEHICLE_PHRASE_SCORE
+    : 0;
+
+  return (
+    vehicleScore +
+    Math.min(normalizedContent.length, 200) +
+    Math.min(tokenCount, 20) * 5 +
+    Math.min(columnSignals, 10) * 10
+  );
+}
+
 /**
- * Selects the longest contiguous plausible STCK number sequence so numeric
- * header/footer lines outside the table are not treated as records.
+ * Selects a plausible STCK sequence only after each candidate is scored from
+ * its record content. Vehicle phrases are stronger than standalone numeric
+ * header/footer lines, regardless of the first record number.
  */
 function selectPlausibleSequence(
   candidates: RecordCandidate[],
 ): RecordCandidate[] {
-  if (candidates.length <= 1) return candidates;
+  const scoredCandidates = candidates
+    .map((candidate) => ({
+      candidate,
+      score: scoreRecordCandidate(candidate),
+    }))
+    .filter((item) => item.score > 0);
+
+  if (scoredCandidates.length <= 1) {
+    return scoredCandidates.map((item) => item.candidate);
+  }
+
+  const meaningfulCandidates = scoredCandidates.map(
+    (item) => item.candidate,
+  );
+  const candidateScores = scoredCandidates.map(
+    (item) => item.score,
+  );
 
   let currentStart = 0;
+  let currentScore = candidateScores[0];
   let bestStart = 0;
   let bestEnd = 1;
+  let bestScore = currentScore;
 
   const considerCurrentSequence = (end: number) => {
     const currentLength = end - currentStart;
     const bestLength = bestEnd - bestStart;
-    const hasLowerStart =
-      currentLength === bestLength &&
-      candidates[currentStart].nomor <
-        candidates[bestStart].nomor;
+    const isStronger = currentScore > bestScore;
+    const isLonger =
+      currentScore === bestScore &&
+      currentLength > bestLength;
 
-    if (currentLength > bestLength || hasLowerStart) {
+    if (isStronger || isLonger) {
       bestStart = currentStart;
       bestEnd = end;
+      bestScore = currentScore;
     }
   };
 
-  for (let index = 1; index < candidates.length; index += 1) {
+  for (
+    let index = 1;
+    index < meaningfulCandidates.length;
+    index += 1
+  ) {
     if (
       !isReasonableSequenceStep(
-        candidates[index - 1].nomor,
-        candidates[index].nomor,
+        meaningfulCandidates[index - 1].nomor,
+        meaningfulCandidates[index].nomor,
       )
     ) {
       considerCurrentSequence(index);
       currentStart = index;
+      currentScore = candidateScores[index];
+      continue;
     }
+
+    currentScore += candidateScores[index];
   }
 
-  considerCurrentSequence(candidates.length);
+  considerCurrentSequence(meaningfulCandidates.length);
 
-  return candidates.slice(bestStart, bestEnd);
+  return meaningfulCandidates.slice(bestStart, bestEnd);
 }
 
 function buildRecordsWithWarnings(text: string): RecordBuildResult {

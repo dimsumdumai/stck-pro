@@ -140,4 +140,25 @@ describe("Parser V3 session integration", () => {
     expect(newBatchResult.recognizedRecords).toHaveLength(1);
     expect(newBatchResult.duplicateRecords).toHaveLength(0);
   });
+
+  it("memilih record kendaraan bernomor besar daripada header numerik kosong", () => {
+    const rawOCR = [
+      "5",
+      "",
+      "60 [5637749 24/07/2028 BM 38507 |SMAN MOBIL PENUMPANG [MINIBUS",
+      "2056 [FUTH =|",
+    ].join("\n");
+
+    const result = parseJenisKendaraan(rawOCR);
+
+    expect(result.records).toHaveLength(1);
+    expect(result.records[0]).toMatchObject({
+      nomor: 60,
+      category: "DP",
+      matchedKeyword: "MOBIL PENUMPANG",
+      status: "recognized",
+    });
+    expect(result.DP).toBe(1);
+    expect(result.total).toBe(1);
+  });
 });
