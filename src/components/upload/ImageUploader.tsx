@@ -10,6 +10,10 @@ import { parseJenisKendaraan } from "../../services/parser";
 import { useOCRStore } from "../../store/ocrStore";
 import type { STCKCounter } from "../../types/parser";
 import {
+  OCR_SHADOW_MODE_ENABLED,
+  OCR_SHADOW_RAW_DEBUG_ENABLED,
+} from "../../config/ocrShadowFeatureFlags";
+import {
   getSingleUploadErrorMessage,
   prepareSingleUpload,
   retrySingleOCR,
@@ -17,6 +21,7 @@ import {
   type SingleUploadErrorCode,
   type UploadSource,
 } from "../../utils/singleUploadWorkflow";
+import { publishProductionThenStartShadow } from "../../utils/ocrShadowGate";
 
 type ImageUploaderProps = {
   onResult: (result: STCKCounter) => void;
@@ -157,7 +162,10 @@ function ImageUploader({
 
     try {
       // Full-image OCR keeps the sequence-number column available to V4.
+      const productionOcrStartedAt = performance.now();
       const rawOCR = await bacaGambar(file);
+      const productionOcrDurationMs =
+        performance.now() - productionOcrStartedAt;
       const processedNumbers =
         useOCRStore.getState().processedNumbers;
       const parsed = parseJenisKendaraan(
@@ -178,25 +186,54 @@ function ImageUploader({
         return;
       }
 
-      setOcrText(rawOCR);
-      setHasilParser(parsed);
-      setRecordSummary({
-        recognized: parsed.recognizedRecords.length,
-        duplicate: parsed.duplicateRecords.length,
-        unknown: parsed.unknownRecords.length,
-      });
-      onResult(parsed);
+      publishProductionThenStartShadow({
+        enabled: OCR_SHADOW_MODE_ENABLED,
+        publishProduction: () => {
+          setOcrText(rawOCR);
+          setHasilParser(parsed);
+          setRecordSummary({
+            recognized:
+              parsed.recognizedRecords.length,
+            duplicate:
+              parsed.duplicateRecords.length,
+            unknown: parsed.unknownRecords.length,
+          });
+          onResult(parsed);
 
-      markProcessedNumbers(
-        parsed.newlyProcessedNumbers,
-      );
-      setOCRResult({
-        ...parsed,
-        fileName: file.name,
-        imageUrl: image,
-      });
+          markProcessedNumbers(
+            parsed.newlyProcessedNumbers,
+          );
+          setOCRResult({
+            ...parsed,
+            fileName: file.name,
+            imageUrl: image,
+          });
 
-      navigate("/ocr-review");
+          navigate("/ocr-review");
+        },
+        startShadow: async () => {
+          const { runAndStoreOCRShadow } =
+            await import(
+              "../../services/ocrShadow/runtime"
+            );
+
+          await runAndStoreOCRShadow({
+            file,
+            filename: file.name,
+            productionRawOcr: rawOCR,
+            productionResult: parsed,
+            productionOcrDurationMs,
+            includeRawOcrInMemory:
+              OCR_SHADOW_RAW_DEBUG_ENABLED,
+          });
+        },
+        onShadowError: (error) => {
+          console.warn(
+            "OCR shadow gagal dijalankan tanpa memengaruhi hasil resmi.",
+            error,
+          );
+        },
+      });
     } catch (error) {
       console.error(error);
       resetOCR();

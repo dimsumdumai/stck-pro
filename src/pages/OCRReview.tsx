@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -14,6 +16,7 @@ import {
   CircleDot,
 } from "lucide-react";
 
+import { OCR_SHADOW_MODE_ENABLED } from "../config/ocrShadowFeatureFlags";
 import { useOCRStore } from "../store/ocrStore";
 import { useHistoryStore } from "../store/historyStore";
 import {
@@ -23,6 +26,16 @@ import {
   saveOCRReview,
   SCAN_STCK_PATH,
 } from "../utils/ocrReviewWorkflow";
+
+const OCRShadowDebugPanel =
+  OCR_SHADOW_MODE_ENABLED
+    ? lazy(
+        () =>
+          import(
+            "../components/ocr-shadow/OCRShadowDebugPanel"
+          ),
+      )
+    : null;
 
 const TARIF = {
   C1: 5700,
@@ -457,6 +470,18 @@ export default function OCRReview() {
         </div>
 
       </div>
+
+      {OCRShadowDebugPanel && (
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-violet-200 bg-violet-50 p-4 text-sm text-violet-800">
+              Menyiapkan panel eksperimen OCR…
+            </div>
+          }
+        >
+          <OCRShadowDebugPanel />
+        </Suspense>
+      )}
 
       {/* Action */}
       <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur md:left-72">
