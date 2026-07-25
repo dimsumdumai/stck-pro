@@ -17,12 +17,28 @@ function BatchTable() {
     0
   );
 
+  const totalDuplicate = results.reduce(
+    (sum, item) =>
+      sum + item.duplicateRecords.length,
+    0
+  );
+
   return (
     <div className="rounded-lg border p-6 space-y-4">
 
       <h2 className="text-lg font-semibold">
         Hasil Batch OCR
       </h2>
+
+      {totalDuplicate > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 font-medium text-amber-900"
+        >
+          ⚠ {totalDuplicate} kendaraan merupakan duplicate dari
+          session yang sedang aktif.
+        </div>
+      )}
 
       <div className="overflow-x-auto">
         <table className="min-w-full border">

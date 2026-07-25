@@ -1,14 +1,28 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Save,
-  Calculator,
+  RotateCcw,
+  XCircle,
   Image as ImageIcon,
   CheckCircle,
+  CircleDot,
 } from "lucide-react";
 
 import { useOCRStore } from "../store/ocrStore";
 import { useHistoryStore } from "../store/historyStore";
+import {
+  cancelActiveScan,
+  createReviewCounter,
+  restoreReviewCounter,
+  saveOCRReview,
+  SCAN_STCK_PATH,
+} from "../utils/ocrReviewWorkflow";
 
 const TARIF = {
   C1: 5700,
@@ -23,24 +37,34 @@ export default function OCRReview() {
   const completeReview = useOCRStore(
     (state) => state.completeReview
   );
+  const batchSessionId = useOCRStore(
+    (state) => state.batchSessionId
+  );
 
   const addHistory = useHistoryStore(
     (state) => state.addHistory
   );
 
   const navigate = useNavigate();
+  const savingGuard = useRef(false);
+  const [saving, setSaving] = useState(false);
 
-  const [form, setForm] = useState(() => ({
-    C1: result?.C1 ?? 0,
-    DP: result?.DP ?? 0,
-    F: result?.F ?? 0,
-    EP: result?.EP ?? 0,
-  }));
+  const [form, setForm] = useState(() =>
+    createReviewCounter(
+      result ?? {
+        C1: 0,
+        DP: 0,
+        F: 0,
+        EP: 0,
+        total: 0,
+      },
+    ),
+  );
 
   // Redirect jika halaman dibuka langsung tanpa hasil OCR
   useEffect(() => {
     if (!result) {
-      navigate("/");
+      navigate(SCAN_STCK_PATH);
     }
   }, [result, navigate]);
 
@@ -76,56 +100,88 @@ export default function OCRReview() {
     }));
   };
 
-  const handleReset = () => {
+  const handleRestoreCounter = () => {
     if (!result) return;
 
-    setForm({
-      C1: result.C1,
-      DP: result.DP,
-      F: result.F,
-      EP: result.EP,
+    restoreReviewCounter(result, setForm);
+  };
+
+  const handleCancelScan = () => {
+    if (!result) return;
+
+    cancelActiveScan({
+      confirm: () =>
+        window.confirm(
+          "Batalkan scan ini? Hasil OCR aktif akan dihapus, tetapi Batch Session tetap dipertahankan.",
+        ),
+      clearResult: clearOCR,
+      resetCounter: setForm,
+      navigate: (path) => navigate(path, { replace: true }),
+      imageUrl: result.imageUrl,
     });
   };
 
   const handleSave = () => {
-    if (!result) return;
+    if (!result || savingGuard.current) return;
 
-    // Unknown records become processed only after the operator has reviewed
-    // and saved the manually adjustable counters on this page.
-    completeReview(result.records);
-
-    addHistory({
-      id: crypto.randomUUID(),
-      tanggal: new Date().toLocaleString("id-ID"),
-      fileName: result.fileName,
-
-      C1: form.C1,
-      DP: form.DP,
-      F: form.F,
-      EP: form.EP,
-
-      totalUnit,
-      totalSWDKLLJ,
+    saveOCRReview({
+      savingGuard,
+      setSaving,
+      records: result.records,
+      createHistoryItem: () => ({
+        id: crypto.randomUUID(),
+        tanggal: new Date().toLocaleString("id-ID"),
+        fileName: result.fileName,
+        C1: form.C1,
+        DP: form.DP,
+        F: form.F,
+        EP: form.EP,
+        totalUnit,
+        totalSWDKLLJ,
+      }),
+      // Unknown records become processed only after the operator has reviewed
+      // and saved the manually adjustable counters on this page.
+      completeReview,
+      addHistory,
+      clearResult: clearOCR,
+      navigate: (path, state) =>
+        navigate(path, {
+          replace: true,
+          state,
+        }),
     });
-
-    clearOCR();
-
-    navigate("/");
   };
 
   return ( 
 
-    <div className="space-y-6">
+    <div className="space-y-6 pb-52 lg:pb-28">
       {/* Header */}
-      <div>
-        <h1 className="text-3xl font-bold">
-          OCR Review
-        </h1>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="text-3xl font-bold">
+            OCR Review
+          </h1>
 
-        <p className="text-gray-500">
-          Periksa kembali hasil OCR sebelum disimpan.
-        </p>
+          <p className="text-gray-500">
+            Periksa kembali hasil OCR sebelum disimpan.
+          </p>
+        </div>
+
+        <span className="inline-flex w-fit items-center gap-2 rounded-full bg-blue-100 px-4 py-2 text-sm font-semibold text-blue-700">
+          <CircleDot size={16} />
+          Session Aktif · #{batchSessionId}
+        </span>
       </div>
+
+      {result && result.duplicateRecords.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 font-medium text-amber-900"
+        >
+          ⚠ {result.duplicateRecords.length} kendaraan merupakan
+          duplicate dari session yang sedang aktif.
+        </div>
+      )}
 
       {/* Main */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
@@ -403,29 +459,44 @@ export default function OCRReview() {
       </div>
 
       {/* Action */}
-      <div className="flex justify-end gap-4">
+      <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur md:left-72">
+        <div className="flex flex-col-reverse gap-3 lg:flex-row lg:justify-end">
 
-        <button
-          onClick={handleReset}
-          className="flex items-center gap-2 rounded-xl bg-gray-600 px-5 py-3 text-white transition hover:bg-gray-700"
-        >
-          <Calculator size={18} />
-          Reset
-        </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleCancelScan}
+            className="flex items-center justify-center gap-2 rounded-xl border border-red-300 bg-white px-5 py-3 font-medium text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <XCircle size={18} />
+            Batalkan Scan
+          </button>
 
-        <button
-          disabled={!result}
-          onClick={handleSave}
-          className={`flex items-center gap-2 rounded-xl px-5 py-3 text-white transition ${
-            result
-              ? "bg-green-600 hover:bg-green-700"
-              : "cursor-not-allowed bg-gray-400"
-          }`}
-        >
-          <Save size={18} />
-          Simpan
-        </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleRestoreCounter}
+            className="flex items-center justify-center gap-2 rounded-xl bg-gray-600 px-5 py-3 text-white transition hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RotateCcw size={18} />
+            Kembalikan Counter
+          </button>
 
+          <button
+            type="button"
+            disabled={!result || saving}
+            onClick={handleSave}
+            className={`flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-white transition ${
+              result && !saving
+                ? "bg-green-600 hover:bg-green-700"
+                : "cursor-not-allowed bg-gray-400"
+            }`}
+          >
+            <Save size={18} />
+            {saving ? "Menyimpan…" : "Simpan"}
+          </button>
+
+        </div>
       </div>
 
     </div>
