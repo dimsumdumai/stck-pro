@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useOCRStore } from "../store/ocrStore";
 import type { HistoryItem } from "../types/history";
-import type { OCRResult } from "../types/ocr";
+import type {
+  RecordOCRResult,
+  VehicleTypeOCRResult,
+} from "../types/ocr";
 import {
   cancelActiveScan,
   restoreReviewCounter,
@@ -28,7 +31,7 @@ const duplicateRecord = {
   status: "duplicate" as const,
 };
 
-function createOCRResult(): OCRResult {
+function createOCRResult(): RecordOCRResult {
   return {
     C1: 0,
     DP: 1,
@@ -46,6 +49,38 @@ function createOCRResult(): OCRResult {
     warnings: [],
     confidence: 100,
     fileName: "scan-stck.jpg",
+    imageUrl: "data:image/jpeg;base64,preview",
+  };
+}
+
+function createVehicleTypeOCRResult(): VehicleTypeOCRResult {
+  return {
+    C1: 0,
+    DP: 1,
+    F: 1,
+    EP: 0,
+    total: 2,
+    rawText: "MOBIL PENUMPANG\nMOBIL BARANG",
+    normalizedText:
+      "MOBIL PENUMPANG\nMOBIL BARANG",
+    recognizedLines: [
+      {
+        rawLine: "MOBIL PENUMPANG",
+        normalizedLine: "MOBIL PENUMPANG",
+        category: "DP",
+        matchedKeyword: "MOBIL PENUMPANG",
+      },
+      {
+        rawLine: "MOBIL BARANG",
+        normalizedLine: "MOBIL BARANG",
+        category: "F",
+        matchedKeyword: "MOBIL BARANG",
+      },
+    ],
+    unknownLines: [],
+    mode: "vehicle-type-only",
+    engine: "tesseract",
+    fileName: "vehicle-types.jpg",
     imageUrl: "data:image/jpeg;base64,preview",
   };
 }
@@ -180,6 +215,50 @@ describe("OCR Review workflow", () => {
     );
   });
 
+  it("Save mode jenis menambah satu History tanpa mengubah session nomor", () => {
+    const history: HistoryItem[] = [];
+    const navigate = vi.fn();
+    const processedNumbersBefore = [
+      ...useOCRStore.getState().processedNumbers,
+    ];
+    const sessionIdBefore =
+      useOCRStore.getState().batchSessionId;
+
+    useOCRStore
+      .getState()
+      .setResult(createVehicleTypeOCRResult());
+
+    const saved = saveOCRReview({
+      savingGuard: { current: false },
+      setSaving: vi.fn(),
+      records: [],
+      createHistoryItem,
+      completeReview:
+        useOCRStore.getState().completeReview,
+      addHistory: (item) => history.push(item),
+      clearResult: useOCRStore.getState().clear,
+      navigate,
+    });
+
+    const stateAfter = useOCRStore.getState();
+
+    expect(saved).toBe(true);
+    expect(history).toHaveLength(1);
+    expect(stateAfter.result).toBeNull();
+    expect(stateAfter.processedNumbers).toEqual(
+      processedNumbersBefore,
+    );
+    expect(stateAfter.batchSessionId).toBe(
+      sessionIdBefore,
+    );
+    expect(navigate).toHaveBeenCalledWith(
+      SCAN_STCK_PATH,
+      {
+        toastMessage: SAVE_SUCCESS_MESSAGE,
+      },
+    );
+  });
+
   it("Batalkan Scan menghapus result dan menuju halaman Scan STCK", () => {
     const navigate = vi.fn();
     const resetCounter = vi.fn();
@@ -196,7 +275,6 @@ describe("OCR Review workflow", () => {
 
     expect(cancelled).toBe(true);
     expect(stateAfter.result).toBeNull();
-    expect(stateAfter.result?.duplicateRecords).toBeUndefined();
     expect(stateAfter.processedNumbers).toEqual([
       91, 92, 96, 98,
     ]);
