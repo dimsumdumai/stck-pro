@@ -6,7 +6,7 @@ import {
   vi,
 } from "vitest";
 
-import { parseJenisKendaraan } from "../services/parser";
+import { countVehicleTypes } from "../services/vehicleTypeCounter";
 import { useOCRStore } from "../store/ocrStore";
 import { executeSingleScanAttempt } from "./singleScanAttempt";
 
@@ -28,29 +28,28 @@ describe("single scan attempt transaction", () => {
     });
   });
 
-  it("failed OCR tidak memanggil Parser atau mengubah session", async () => {
+  it("failed OCR tidak menghitung baris atau mengubah session", async () => {
     const file = createFile();
-    const parse = vi.fn(parseJenisKendaraan);
+    const count = vi.fn(countVehicleTypes);
     const before = useOCRStore.getState();
 
     await expect(
       executeSingleScanAttempt(
         {
           ocrInput: file,
-          processedNumbers: before.processedNumbers,
         },
         {
           readOCR: vi.fn(async () => {
             throw new Error("OCR failure");
           }),
-          parse,
+          countVehicleTypes: count,
         },
       ),
     ).rejects.toThrow("OCR failure");
 
     const after = useOCRStore.getState();
 
-    expect(parse).not.toHaveBeenCalled();
+    expect(count).not.toHaveBeenCalled();
     expect(after.processedNumbers).toEqual(
       before.processedNumbers,
     );
@@ -65,11 +64,10 @@ describe("single scan attempt transaction", () => {
     const result = await executeSingleScanAttempt(
       {
         ocrInput: file,
-        processedNumbers: before.processedNumbers,
       },
       {
         readOCR: vi.fn(async () => "HEADER TANPA RECORD"),
-        parse: parseJenisKendaraan,
+        countVehicleTypes,
       },
     );
     const after = useOCRStore.getState();
@@ -89,38 +87,37 @@ describe("single scan attempt transaction", () => {
     );
   });
 
-  it("Parser dipanggil sekali hanya setelah raw OCR final tersedia", async () => {
+  it("penghitung jenis dipanggil sekali setelah raw OCR final tersedia", async () => {
     const file = createFile();
     const rawText =
-      "60 PEMILIK MOBIL PENUMPANG MINIBUS";
+      "MOBIL PENUMPANG MINIBUS";
     const readOCR = vi.fn(async () => rawText);
-    const parse = vi.fn(parseJenisKendaraan);
+    const count = vi.fn(countVehicleTypes);
     const result = await executeSingleScanAttempt(
       {
         ocrInput: file,
-        processedNumbers: [],
       },
       {
         readOCR,
-        parse,
+        countVehicleTypes: count,
       },
     );
 
     expect(readOCR).toHaveBeenCalledTimes(1);
     expect(readOCR).toHaveBeenCalledWith(file);
-    expect(parse).toHaveBeenCalledTimes(1);
-    expect(parse).toHaveBeenCalledWith(rawText, []);
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(count).toHaveBeenCalledWith(rawText);
     expect(result.status).toBe("success");
     expect(result.rawText).toBe(rawText);
     expect(
-      result.parsed.recognizedRecords[0]?.nomor,
-    ).toBe(60);
+      result.counted.recognizedLines[0]?.category,
+    ).toBe("DP");
   });
 
-  it("abort sebelum OCR tidak memanggil OCR atau Parser", async () => {
+  it("abort sebelum OCR tidak memanggil OCR atau penghitung", async () => {
     const controller = new AbortController();
     const readOCR = vi.fn(async () => "raw");
-    const parse = vi.fn(parseJenisKendaraan);
+    const count = vi.fn(countVehicleTypes);
 
     controller.abort();
 
@@ -128,37 +125,58 @@ describe("single scan attempt transaction", () => {
       executeSingleScanAttempt(
         {
           ocrInput: createFile(),
-          processedNumbers: [],
           signal: controller.signal,
         },
         {
           readOCR,
-          parse,
+          countVehicleTypes: count,
         },
       ),
     ).rejects.toMatchObject({
       name: "AbortError",
     });
     expect(readOCR).not.toHaveBeenCalled();
-    expect(parse).not.toHaveBeenCalled();
+    expect(count).not.toHaveBeenCalled();
   });
 
   it("full-image mempertahankan raw OCR baseline tanpa transformasi", async () => {
     const baseline =
-      "60 [5637749 MOBIL PENUMPANG [MINIBUS";
-    const parse = vi.fn(parseJenisKendaraan);
+      "[MOBIL PENUMPANG] [MINIBUS";
+    const count = vi.fn(countVehicleTypes);
     const result = await executeSingleScanAttempt(
       {
         ocrInput: createFile(),
-        processedNumbers: [],
       },
       {
         readOCR: vi.fn(async () => baseline),
-        parse,
+        countVehicleTypes: count,
       },
     );
 
     expect(result.rawText).toBe(baseline);
-    expect(parse.mock.calls[0]?.[0]).toBe(baseline);
+    expect(count.mock.calls[0]?.[0]).toBe(baseline);
+  });
+
+  it("scan sederhana tidak membaca atau mengubah processedNumbers", async () => {
+    const before = useOCRStore.getState();
+
+    await executeSingleScanAttempt(
+      {
+        ocrInput: createFile(),
+      },
+      {
+        readOCR: vi.fn(async () => "MOBIL BARANG"),
+        countVehicleTypes,
+      },
+    );
+
+    const after = useOCRStore.getState();
+
+    expect(after.processedNumbers).toEqual(
+      before.processedNumbers,
+    );
+    expect(after.batchSessionId).toBe(
+      before.batchSessionId,
+    );
   });
 });

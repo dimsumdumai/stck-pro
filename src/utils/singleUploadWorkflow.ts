@@ -48,8 +48,8 @@ export function getSingleUploadErrorMessage(
       );
     case "no-records":
       return (
-        `Tidak ada record kendaraan ditemukan di "${fileName}". ` +
-        "Pastikan gambar menampilkan nomor dan jenis kendaraan, lalu coba lagi."
+        `Tidak ada baris jenis kendaraan yang dikenali di "${fileName}". ` +
+        "Crop kolom Jenis Kendaraan, lalu coba lagi."
       );
     case "ocr-failed":
       return (

@@ -119,10 +119,16 @@ function Calculator() {
                 Session #{batchSessionId}
               </h1>
               <p className="mt-1 text-sm text-slate-600">
-                Processed:{" "}
-                <span className="font-semibold text-slate-900">
-                  {processedCount} kendaraan
-                </span>
+                {mode === "single" ? (
+                  "Scan mandiri · nomor dan duplicate tidak digunakan"
+                ) : (
+                  <>
+                    Processed:{" "}
+                    <span className="font-semibold text-slate-900">
+                      {processedCount} kendaraan
+                    </span>
+                  </>
+                )}
               </p>
             </div>
           </div>

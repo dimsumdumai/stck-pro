@@ -16,6 +16,10 @@ import {
 
 import { useOCRStore } from "../store/ocrStore";
 import { useHistoryStore } from "../store/historyStore";
+import type {
+  OCRResult,
+  VehicleTypeOCRResult,
+} from "../types/ocr";
 import {
   cancelActiveScan,
   createReviewCounter,
@@ -30,6 +34,12 @@ const TARIF = {
   F: 16400,
   EP: 15500,
 };
+
+function isVehicleTypeResult(
+  result: OCRResult,
+): result is VehicleTypeOCRResult {
+  return result.mode === "vehicle-type-only";
+}
 
 export default function OCRReview() {
   const result = useOCRStore((state) => state.result);
@@ -48,6 +58,14 @@ export default function OCRReview() {
   const navigate = useNavigate();
   const savingGuard = useRef(false);
   const [saving, setSaving] = useState(false);
+  const vehicleTypeResult =
+    result && isVehicleTypeResult(result)
+      ? result
+      : null;
+  const recordResult =
+    result && !isVehicleTypeResult(result)
+      ? result
+      : null;
 
   const [form, setForm] = useState(() =>
     createReviewCounter(
@@ -127,7 +145,7 @@ export default function OCRReview() {
     saveOCRReview({
       savingGuard,
       setSaving,
-      records: result.records,
+      records: recordResult?.records ?? [],
       createHistoryItem: () => ({
         id: crypto.randomUUID(),
         tanggal: new Date().toLocaleString("id-ID"),
@@ -139,8 +157,6 @@ export default function OCRReview() {
         totalUnit,
         totalSWDKLLJ,
       }),
-      // Unknown records become processed only after the operator has reviewed
-      // and saved the manually adjustable counters on this page.
       completeReview,
       addHistory,
       clearResult: clearOCR,
@@ -173,12 +189,13 @@ export default function OCRReview() {
         </span>
       </div>
 
-      {result && result.duplicateRecords.length > 0 && (
+      {recordResult &&
+        recordResult.duplicateRecords.length > 0 && (
         <div
           role="alert"
           className="rounded-xl border border-amber-300 bg-amber-50 p-4 font-medium text-amber-900"
         >
-          ⚠ {result.duplicateRecords.length} kendaraan merupakan
+          ⚠ {recordResult.duplicateRecords.length} kendaraan merupakan
           duplicate dari session yang sedang aktif.
         </div>
       )}
@@ -234,7 +251,7 @@ export default function OCRReview() {
             </h2>
           </div>
 
-          {result && (
+          {recordResult && (
             <div className="mb-6 rounded-xl border border-blue-200 bg-blue-50 p-4">
 
               <p className="text-sm text-gray-500">
@@ -243,33 +260,49 @@ export default function OCRReview() {
 
               <h2
                 className={`text-3xl font-bold ${
-                  result.confidence >= 90
+                  recordResult.confidence >= 90
                     ? "text-green-600"
-                    : result.confidence >= 75
+                    : recordResult.confidence >= 75
                     ? "text-yellow-600"
                     : "text-red-600"
                 }`}
               >
-                {result.confidence}%
+                {recordResult.confidence}%
               </h2>
 
               <div className="mt-3 h-3 w-full rounded-full bg-gray-200 overflow-hidden">
 
                 <div
                   className={`h-full transition-all duration-500 ${
-                    result.confidence >= 90
+                    recordResult.confidence >= 90
                       ? "bg-green-500"
-                      : result.confidence >= 75
+                      : recordResult.confidence >= 75
                       ? "bg-yellow-500"
                       : "bg-red-500"
                   }`}
                   style={{
-                    width: `${result.confidence}%`,
+                    width: `${recordResult.confidence}%`,
                   }}
                 />
 
               </div>
 
+            </div>
+          )}
+
+          {vehicleTypeResult && (
+            <div className="mb-6 rounded-xl border border-blue-200 bg-blue-50 p-4">
+              <p className="text-sm text-gray-500">
+                Mode OCR
+              </p>
+              <p className="mt-1 font-semibold text-blue-800">
+                Penghitungan Jenis Kendaraan · Tesseract
+              </p>
+              <p className="mt-2 text-sm text-blue-700">
+                Setiap baris dikenali maksimal sebagai satu
+                kendaraan. Nomor urut dan duplicate tidak
+                digunakan pada mode ini.
+              </p>
             </div>
           )}
 
@@ -348,7 +381,7 @@ export default function OCRReview() {
 
           </div>
 
-          {result && (
+          {recordResult && (
             <div className="mt-6 border-t pt-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <h3 className="font-semibold">
@@ -357,24 +390,24 @@ export default function OCRReview() {
 
                 <div className="flex flex-wrap gap-2 text-xs">
                   <span className="rounded-full bg-green-100 px-3 py-1 text-green-700">
-                    Dikenali {result.recognizedRecords.length}
+                    Dikenali {recordResult.recognizedRecords.length}
                   </span>
                   <span className="rounded-full bg-amber-100 px-3 py-1 text-amber-700">
-                    Duplikat {result.duplicateRecords.length}
+                    Duplikat {recordResult.duplicateRecords.length}
                   </span>
                   <span className="rounded-full bg-gray-200 px-3 py-1 text-gray-700">
-                    Perlu review {result.unknownRecords.length}
+                    Perlu review {recordResult.unknownRecords.length}
                   </span>
                 </div>
               </div>
 
-              {result.warnings.length > 0 && (
+              {recordResult.warnings.length > 0 && (
                 <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800">
                   <p className="font-semibold">
                     Warning Parser
                   </p>
                   <ul className="mt-2 list-disc space-y-1 pl-5">
-                    {result.warnings.map((warning) => (
+                    {recordResult.warnings.map((warning) => (
                       <li
                         key={`${warning.code}-${warning.nomor}`}
                       >
@@ -398,7 +431,7 @@ export default function OCRReview() {
                   </thead>
 
                   <tbody>
-                    {result.records.map((record, index) => (
+                    {recordResult.records.map((record, index) => (
                       <tr
                         key={`${record.nomor}-${index}`}
                         className="border-t align-top"
@@ -437,7 +470,7 @@ export default function OCRReview() {
                 </table>
               </div>
 
-              {result.records.length === 0 && (
+              {recordResult.records.length === 0 && (
                 <p className="mt-3 text-sm text-gray-500">
                   Tidak ada record bernomor yang ditemukan.
                 </p>
@@ -449,10 +482,16 @@ export default function OCRReview() {
                 </summary>
 
                 <pre className="mt-3 overflow-auto whitespace-pre-wrap text-xs text-gray-700">
-                  {result.rawText}
+                  {recordResult.rawText}
                 </pre>
               </details>
             </div>
+          )}
+
+          {vehicleTypeResult && (
+            <VehicleTypeLineReview
+              result={vehicleTypeResult}
+            />
           )}
         </div>
 
@@ -499,6 +538,104 @@ export default function OCRReview() {
         </div>
       </div>
 
+    </div>
+  );
+}
+
+function VehicleTypeLineReview({
+  result,
+}: {
+  result: VehicleTypeOCRResult;
+}) {
+  return (
+    <div className="mt-6 border-t pt-6">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h3 className="font-semibold">
+          Review Baris Jenis Kendaraan
+        </h3>
+
+        <div className="flex flex-wrap gap-2 text-xs">
+          <span className="rounded-full bg-green-100 px-3 py-1 text-green-700">
+            Dikenali {result.recognizedLines.length}
+          </span>
+          <span className="rounded-full bg-gray-200 px-3 py-1 text-gray-700">
+            Tidak dikenal {result.unknownLines.length}
+          </span>
+        </div>
+      </div>
+
+      <div className="max-h-[360px] overflow-auto rounded-xl border">
+        <table className="w-full text-left text-sm">
+          <thead className="sticky top-0 bg-gray-100">
+            <tr>
+              <th className="p-3">Gol.</th>
+              <th className="p-3">Keyword</th>
+              <th className="p-3">Normalisasi</th>
+              <th className="p-3">Raw OCR</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {result.recognizedLines.map(
+              (line, index) => (
+                <tr
+                  key={`${line.category}-${line.matchedKeyword}-${index}`}
+                  className="border-t align-top"
+                >
+                  <td className="p-3 font-semibold">
+                    {line.category}
+                  </td>
+                  <td className="p-3">
+                    {line.matchedKeyword}
+                  </td>
+                  <td className="p-3 text-xs text-gray-700">
+                    {line.normalizedLine}
+                  </td>
+                  <td className="p-3 text-xs text-gray-600">
+                    {line.rawLine}
+                  </td>
+                </tr>
+              ),
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {result.recognizedLines.length === 0 && (
+        <p className="mt-3 text-sm text-gray-500">
+          Tidak ada baris jenis kendaraan yang dikenali.
+        </p>
+      )}
+
+      <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50 p-4">
+        <p className="font-medium">
+          Baris tidak dikenal
+        </p>
+
+        {result.unknownLines.length > 0 ? (
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-gray-600">
+            {result.unknownLines.map((line, index) => (
+              <li key={`${line}-${index}`}>
+                {line}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-sm text-gray-500">
+            Tidak ada.
+          </p>
+        )}
+      </div>
+
+      <details className="mt-4 rounded-xl bg-gray-100 p-4">
+        <summary className="cursor-pointer font-medium">
+          Lihat raw text OCR
+        </summary>
+
+        <pre className="mt-3 overflow-auto whitespace-pre-wrap text-xs text-gray-700">
+          {result.rawText}
+        </pre>
+      </details>
     </div>
   );
 }

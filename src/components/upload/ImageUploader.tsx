@@ -13,7 +13,7 @@ import {
   readFileAsDataUrl,
 } from "../../services/imageWorkspace";
 import { bacaGambar } from "../../services/ocrService";
-import { parseJenisKendaraan } from "../../services/parser";
+import { countVehicleTypes } from "../../services/vehicleTypeCounter";
 import { useOCRStore } from "../../store/ocrStore";
 import type {
   CropMode,
@@ -113,9 +113,9 @@ function workspaceErrorMessage(
       );
     case "NO_VEHICLE_RECORDS":
       return (
-        `Tidak ada record kendaraan ditemukan di "${fileName}". ` +
-        "Perbesar atau geser area crop, lalu scan kembali. " +
-        "Anda juga dapat menggunakan gambar penuh."
+        `Tidak ada baris jenis kendaraan yang dikenali di "${fileName}". ` +
+        "Crop kolom Jenis Kendaraan, perbesar atau geser " +
+        "area, lalu scan kembali."
       );
     case "OCR_ABORTED":
       return (
@@ -145,9 +145,6 @@ function ImageUploader({
   const setOCRResult = useOCRStore(
     (state) => state.setResult,
   );
-  const markProcessedNumbers = useOCRStore(
-    (state) => state.markProcessedNumbers,
-  );
 
   const [workspace, setWorkspace] =
     useState<ImageWorkspaceState>(
@@ -155,11 +152,10 @@ function ImageUploader({
     );
   const [ocrText, setOcrText] = useState("");
   const [isDragging, setIsDragging] = useState(false);
-  const [hasilParser, setHasilParser] =
+  const [hasilCounter, setHasilCounter] =
     useState<STCKCounter>(EMPTY_COUNTER);
-  const [recordSummary, setRecordSummary] = useState({
+  const [lineSummary, setLineSummary] = useState({
     recognized: 0,
-    duplicate: 0,
     unknown: 0,
   });
 
@@ -202,10 +198,9 @@ function ImageUploader({
 
   const resetOCR = () => {
     setOcrText("");
-    setHasilParser(EMPTY_COUNTER);
-    setRecordSummary({
+    setHasilCounter(EMPTY_COUNTER);
+    setLineSummary({
       recognized: 0,
-      duplicate: 0,
       unknown: 0,
     });
     onResult(EMPTY_COUNTER);
@@ -440,18 +435,14 @@ function ImageUploader({
         workspace.normalizedCrop,
         request.controller.signal,
       );
-      const processedNumbers = [
-        ...useOCRStore.getState().processedNumbers,
-      ];
       const attempt = await executeSingleScanAttempt(
         {
           ocrInput: preparedImage.input,
-          processedNumbers,
           signal: request.controller.signal,
         },
         {
           readOCR: bacaGambar,
-          parse: parseJenisKendaraan,
+          countVehicleTypes,
         },
       );
 
@@ -481,22 +472,19 @@ function ImageUploader({
         return;
       }
 
-      const parsed = attempt.parsed;
+      const counted = attempt.counted;
 
       setOcrText(attempt.rawText);
-      setHasilParser(parsed);
-      setRecordSummary({
-        recognized: parsed.recognizedRecords.length,
-        duplicate: parsed.duplicateRecords.length,
-        unknown: parsed.unknownRecords.length,
+      setHasilCounter(counted);
+      setLineSummary({
+        recognized: counted.recognizedLines.length,
+        unknown: counted.unknownLines.length,
       });
-      onResult(parsed);
-
-      markProcessedNumbers(
-        parsed.newlyProcessedNumbers,
-      );
+      onResult(counted);
       setOCRResult({
-        ...parsed,
+        ...counted,
+        mode: "vehicle-type-only",
+        engine: "tesseract",
         fileName: file.name,
         imageUrl: reviewImageUrl,
       });
@@ -850,6 +838,12 @@ function ImageUploader({
               : "Area dipotong dari file asli pada koordinat natural pixel dan dikirim sebagai PNG lossless tanpa resize."}
           </p>
 
+          <p className="mt-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm font-medium text-blue-800">
+            Untuk hasil terbaik, crop hanya kolom Jenis
+            Kendaraan. Sertakan Model Kendaraan bila
+            diperlukan.
+          </p>
+
           <div className="mt-6 flex flex-wrap gap-3">
             <button
               ref={readButtonRef}
@@ -924,34 +918,31 @@ function ImageUploader({
             <div className="grid grid-cols-2 gap-4">
               <div>🛵 C1</div>
               <div className="font-bold">
-                {hasilParser.C1} Unit
+                {hasilCounter.C1} Unit
               </div>
 
               <div>🚗 DP</div>
               <div className="font-bold">
-                {hasilParser.DP} Unit
+                {hasilCounter.DP} Unit
               </div>
 
               <div>🚚 F</div>
               <div className="font-bold">
-                {hasilParser.F} Unit
+                {hasilCounter.F} Unit
               </div>
 
               <div>🚌 EP</div>
               <div className="font-bold">
-                {hasilParser.EP} Unit
+                {hasilCounter.EP} Unit
               </div>
             </div>
 
             <div className="mt-5 flex flex-wrap gap-3 text-sm">
               <span className="rounded-full bg-green-100 px-3 py-1 text-green-700">
-                Dikenali: {recordSummary.recognized}
-              </span>
-              <span className="rounded-full bg-amber-100 px-3 py-1 text-amber-700">
-                Duplikat: {recordSummary.duplicate}
+                Dikenali: {lineSummary.recognized}
               </span>
               <span className="rounded-full bg-gray-200 px-3 py-1 text-gray-700">
-                Review: {recordSummary.unknown}
+                Tidak dikenal: {lineSummary.unknown}
               </span>
             </div>
           </div>

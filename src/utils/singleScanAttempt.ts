@@ -1,16 +1,14 @@
-import type { ParserResult } from "../types/parser";
+import type { VehicleTypeCounterResult } from "../types/vehicleTypeCounter";
 
 type AttemptDependencies = {
   readOCR: (input: File | Blob) => Promise<string>;
-  parse: (
+  countVehicleTypes: (
     rawText: string,
-    processedNumbers: Iterable<number>,
-  ) => ParserResult;
+  ) => VehicleTypeCounterResult;
 };
 
 type AttemptInput = {
   ocrInput: File | Blob;
-  processedNumbers: readonly number[];
   signal?: AbortSignal;
 };
 
@@ -18,12 +16,12 @@ export type SingleScanAttemptResult =
   | {
       status: "success";
       rawText: string;
-      parsed: ParserResult;
+      counted: VehicleTypeCounterResult;
     }
   | {
       status: "no-records";
       rawText: string;
-      parsed: ParserResult;
+      counted: VehicleTypeCounterResult;
     };
 
 function assertNotAborted(signal?: AbortSignal) {
@@ -45,17 +43,16 @@ export async function executeSingleScanAttempt(
   );
   assertNotAborted(input.signal);
 
-  const parsed = dependencies.parse(
+  const counted = dependencies.countVehicleTypes(
     rawText,
-    input.processedNumbers,
   );
 
   return {
     status:
-      parsed.records.length === 0
+      counted.recognizedLines.length === 0
         ? "no-records"
         : "success",
     rawText,
-    parsed,
+    counted,
   };
 }
